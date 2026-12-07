@@ -73,6 +73,13 @@ check("an address implies the ids, as one template",
       doc["teamcenter_url_template"] == BASE + ROUTE + "{tcuid}" and "plm" in objs[comps[0]]
       and text.count(BASE) == 1)
 
+s = session(aird, comps)
+path, count, artifacts = svc.generate_fabric(s)
+listed = yaml.safe_load(path.read_text(encoding="utf-8"))["model"]["objects"]
+check("object_count is the number of objects, and the Teamcenter counts add up to it",
+      count == len(listed) == s["teamcenter"]["mapped"] + s["teamcenter"]["unmapped"], (count, len(listed), s["teamcenter"]))
+check("and an empty selection counts as none", svc.generate_fabric(session(aird))[1] == 0)
+
 print("3. browse rows")
 m = svc.open_model(aird)
 row = lambda **kw: {r["uuid"]: r for r in svc.search_by_name(m, "LA", "Component", "", **kw)}[comps[0]]

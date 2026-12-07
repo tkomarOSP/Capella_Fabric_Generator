@@ -774,7 +774,7 @@ def generate_fabric(session: dict, include_teamcenter: bool = False,
 
     Returns:
         yaml_path      — Path to the written .txt file
-        object_count   — approximate count of primary objects in the output
+        object_count   — number of model objects in the output
         artifact_count — published artifacts folded in from a .traceability
                          file, if the repo carries one (0 otherwise)
     """
@@ -859,12 +859,6 @@ def generate_fabric(session: dict, include_teamcenter: bool = False,
             f'\n  teamcenter_url_template: {json.dumps(extras.url_template(tc_base))}\n  objects:', 1)
     session['teamcenter'] = {**tc_seen, 'included': with_tc}
 
-    # Count primary objects by occurrences of the primary_uuid key. Artifacts
-    # render one too, so they are subtracted -- otherwise adding traceability
-    # would silently inflate the "objects" figure the MCP returns and the site
-    # displays, and the number would quietly start meaning something else.
-    object_count = yaml_content.count('primary_uuid:') - artifact_count
-
     archive_stem = Path(session.get('archive_name', 'model')).stem
     yaml_name = f'{archive_stem}_fabric.txt'
     yaml_path = _session_dir(session_id) / yaml_name
@@ -879,7 +873,7 @@ def generate_fabric(session: dict, include_teamcenter: bool = False,
     # Validated AFTER the write, deliberately: whoever has to diagnose this
     # needs the file in front of them, and the message names it.
     try:
-        yaml.load(document, Loader=_FABRIC_LOADER)
+        parsed = yaml.load(document, Loader=_FABRIC_LOADER)
     except yaml.YAMLError as exc:
         mark = getattr(exc, 'problem_mark', None)
         where = (f' at line {mark.line + 1}, column {mark.column + 1}'
@@ -891,6 +885,11 @@ def generate_fabric(session: dict, include_teamcenter: bool = False,
             f'rather than the model being unusual -- the copy in use is '
             f'{_library_file_in_use()}. The output was still written to '
             f'{yaml_path}, so it can be inspected.') from exc
+
+    # Counted from the parsed fabric. Counting 'primary_uuid:' in the text also
+    # counted the schema header's own line, so it was always one too high.
+    # Artifacts are entries too, but not model objects, so they are subtracted.
+    object_count = len(parsed['model']['objects'] or []) - artifact_count
 
     return yaml_path, object_count, artifact_count
 
