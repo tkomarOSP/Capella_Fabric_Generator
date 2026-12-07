@@ -918,7 +918,8 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
 
     Choose elements with `select:`, `elements:` or both. A property left out
     is not touched, and null clears it. `current_status: null` finds elements
-    with none. `include_children` covers named elements contained in each, but
+    with none, and `nature: NODE` or `BEHAVIOR` picks one kind of PA
+    component. `include_children` covers named elements contained in each, but
     not ports, parts or property values. Diagrams are set in Capella, and
     requirements have neither property. **Set only what the engineer asked
     for:** REVIEWED_OK records a person's judgement, never yours.

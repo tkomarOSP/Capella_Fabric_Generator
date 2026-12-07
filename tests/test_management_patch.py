@@ -50,6 +50,14 @@ r = patch("- management: {progress_status: DRAFT, select: {phase: LA, object_typ
 check("repeating it changes nothing and says so",
       r["management"][0]["changed"] == 0 and r["management"][0]["already_set"] == len(fns), r)
 
+pa = svc.search_by_name(svc.open_model(aird), "PA", "Component", "")
+nodes = [x["uuid"] for x in pa if x.get("nature") == "NODE"]
+others = [x["uuid"] for x in pa if x.get("nature") != "NODE"]
+assert nodes and others
+r = patch("- management: {progress_status: REVIEWED_OK, select: {phase: PA, object_type: Component, nature: node}}")
+check("nature picks the nodes and leaves the behaviors", r["management"][0]["changed"] == len(nodes)
+      and managed(*nodes) == [{"progress_status": "REVIEWED_OK"}] * len(nodes) and not any(managed(*others)), r)
+
 print("3. children")
 m = svc.open_model(aird)
 root = max((m.by_uuid(u) for u in comps), key=lambda c: len(list(c._element.iter())))
@@ -77,6 +85,8 @@ for label, body, *words in [
     ("an unknown uuid, with a good one beside it", f"progress_status: DRAFT, elements: [{comps[2]}, nope]", "nope"),
     ("a selection matching nothing", "progress_status: DRAFT, select: {phase: LA, object_type: Component, name_query: zzz}", "no elements match"),
     ("a bad object_type", "progress_status: DRAFT, select: {phase: LA, object_type: Gizmo}", "Gizmo"),
+    ("an unknown nature", "progress_status: DRAFT, select: {phase: PA, object_type: Component, nature: thing}", "'thing'"),
+    ("nature outside PA", "progress_status: DRAFT, select: {phase: LA, object_type: Component, nature: NODE}", "PA components only"),
     ("no property given", E, "progress_status, review or both"),
     ("a misspelled key", f"progres_status: DRAFT, {E}", "takes only"),
     ("a diagram", f"progress_status: DRAFT, elements: [{diagram}]", diagram),

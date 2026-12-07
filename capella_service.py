@@ -2056,7 +2056,7 @@ def _verify_created_exchanges(promises, checks: list[dict]) -> None:
 
 
 _MANAGEMENT_KEYS = {'progress_status', 'review', 'select', 'elements', 'include_children'}
-_SELECT_KEYS = {'phase', 'object_type', 'name_query', 'current_status'}
+_SELECT_KEYS = {'phase', 'object_type', 'name_query', 'current_status', 'nature'}
 
 
 def _select_for_management(model, select, where: str) -> list:
@@ -2072,6 +2072,12 @@ def _select_for_management(model, select, where: str) -> list:
             f"that list_object_types() lists for it. Got {select.get('phase')!r} / "
             f"{select.get('object_type')!r}.")
     rows = search_by_name(model, phase, types[wanted], str(select.get('name_query') or ''))
+    if 'nature' in select:
+        nature = str(select['nature']).strip().upper()
+        if nature not in ('NODE', 'BEHAVIOR') or phase != 'PA':
+            raise ValueError(f"{where}: nature is NODE or BEHAVIOR, and applies to PA "
+                             f"components only. Got {select['nature']!r} at {phase}.")
+        rows = [r for r in rows if r.get('nature') == nature]
     found = [model.by_uuid(u) for u in dict.fromkeys(r['uuid'] for r in rows)]
     found = [o for o in found if extras.in_main_model(model, o)]
     if 'current_status' in select:

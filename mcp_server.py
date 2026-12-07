@@ -389,8 +389,8 @@ mcp = FastMCP(
         "management field means neither is set. To set them in bulk, use a management: entry "
         "in apply_model_patch -- one entry covers hundreds of elements: "
         "- management: {progress_status: TO_BE_REVIEWED, select: {phase: PA, object_type: "
-        "Component}}. select also takes name_query and current_status (null finds elements "
-        "with none); elements: [uuid, ...] names them directly; include_children: true also "
+        "Component}}. select also takes name_query, nature (NODE or BEHAVIOR, at PA) and current_status "
+        "(null finds elements with none); elements: [uuid, ...] names them directly; include_children: true also "
         "covers the named elements contained in each, but not ports, parts or property "
         "values; review: sets the review text; null clears either. Set only what the human "
         "asked for: REVIEWED_OK records a person's judgement, so never choose it yourself. "
@@ -1186,7 +1186,8 @@ def apply_model_patch(
         # Set Progress Status and/or Review on many elements at once. Choose
         # them with select:, elements: or both. A property left out is not
         # touched; null clears it. Set only what the human asked for --
-        # REVIEWED_OK records a person's judgement, never yours.
+        # REVIEWED_OK records a person's judgement, never yours. select: also
+        # takes nature: NODE or BEHAVIOR for PA components.
         - management:
             progress_status: TO_BE_REVIEWED
             review: Check the mass budget
