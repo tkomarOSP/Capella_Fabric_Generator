@@ -123,4 +123,23 @@ def annotate(root):
 edit_xml(managed, annotate)
 d = next(x for x in svc._all_diagrams(svc.open_model(managed)) if str(x.uuid) == diagram_id)
 check("both are read", svc._object_info(d).get("management") == {"progress_status": "DRAFT", "review": "Fix the chain"})
+print("8. the hosted tools themselves")
+# The service was tested and the tools over it were not, so search_model_objects
+# shipped reading two arguments it did not declare, and failed on every call.
+import mcp_server as hosted
+
+svc.load_session = lambda sid: dict(session(aird, comps[:1]))
+svc.save_session = lambda sid, data: None
+hosted._head_summary = lambda sid: {}
+for label, call in {
+    "browse": lambda **k: hosted.browse_model("t", "LA", "Component", **k),
+    "search": lambda **k: hosted.search_model_objects("t", "LA", "Component", "", **k),
+    "resolve": lambda **k: hosted.resolve_model_uuids("t", comps[:1], **k),
+    "fabric": lambda **k: hosted.generate_fabric("t", **k),
+    "render": lambda **k: hosted.render_diagram_view("t", diagram_id, include_html=True, **k),
+}.items():
+    without, with_ids, with_link = (json.dumps(call(**k)) for k in (
+        {}, {"include_teamcenter": True}, {"teamcenter_base_url": BASE}))
+    check(f"{label} works with and without Teamcenter", '"error"' not in without + with_ids + with_link
+          and "tcuid" not in without and "tcuid" in with_ids and BASE in with_link, without[:200])
 print(f"obs-0024: {tp.count} checks")

@@ -736,6 +736,8 @@ def search_model_objects(
     phase:       str,
     object_type: str,
     name_query:  str,
+    include_teamcenter: bool = False,
+    teamcenter_base_url: str = "",
 ) -> list[dict]:
     """Search model objects by name (case-insensitive substring match).
 
