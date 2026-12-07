@@ -380,6 +380,26 @@ mcp = FastMCP(
         "looking at' -- it is NOT a coverage list, and a count of 0 means either no traceability "
         "file or no linked requirements for this selection, not that the model lacks requirements. "
         "Requirement coverage questions belong to the publishing tool, which has the whole set. "
+        "MANAGEMENT PROPERTIES: an object whose Progress Status or Review is set carries "
+        "management: {progress_status, review}. Treat the status as that element's maturity, "
+        "and say so when you rely on something marked DRAFT or REWORK_NECESSARY. No "
+        "management field means neither is set. To set them in bulk, use a management: entry "
+        "in apply_model_patch -- one entry covers hundreds of elements: "
+        "- management: {progress_status: TO_BE_REVIEWED, select: {phase: PA, object_type: "
+        "Component}}. select also takes name_query and current_status (null finds elements "
+        "with none); elements: [uuid, ...] names them directly; include_children: true also "
+        "covers the named elements contained in each, but not ports, parts or property "
+        "values; review: sets the review text; null clears either. Set only what the human "
+        "asked for: REVIEWED_OK records a person's judgement, so never choose it yourself. "
+        "Diagrams show theirs but are set in Capella; requirements have neither. "
+        "TEAMCENTER: ids and links are off by default to keep responses small. Switch them on "
+        "only when the human wants them. include_teamcenter=true adds plm: {system, tcuid, "
+        "stable_tc_id, item_id, rev}. For links, ask the human ONCE for their Active Workspace "
+        "address -- it is not in the model -- and pass it as teamcenter_base_url from then on. "
+        "A link opens the revision recorded when the model was last saved to Teamcenter, and "
+        "an object without plm has not been saved there. A requirement may be managed in "
+        "Teamcenter (plm) or Polarion (a Traceability_Artifact); report each with its own "
+        "system and do not prefer either. "
         "apply_model_patch uses py-capellambse's declarative format: target existing elements "
         "with !uuid <uuid>, use set: to update attributes and extend: to add children, and "
         "promise_id:/!promise for forward-references within the same patch. The server "
@@ -677,7 +697,10 @@ def clone_capella_repo(
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def browse_model(session_id: str, phase: str, object_type: str) -> list[dict]:
+def browse_model(
+    session_id: str, phase: str, object_type: str,
+    include_teamcenter: bool = False, teamcenter_base_url: str = "",
+) -> list[dict]:
     """List all objects of a given type within a Capella model phase.
 
     Call list_object_types() first to see valid phase/object_type combinations.
@@ -687,6 +710,8 @@ def browse_model(session_id: str, phase: str, object_type: str) -> list[dict]:
         session_id:  Session ID returned by clone_capella_repo
         phase:       One of OA, SA, LA, PA
         object_type: Object type within that phase — call list_object_types() for valid values
+        include_teamcenter:  add each object's Teamcenter ids as `plm`
+        teamcenter_base_url: the user's Active Workspace address; adds links, implies the ids
     """
     canonical = _resolve_object_type(phase, object_type)
     if canonical is None:
@@ -695,7 +720,8 @@ def browse_model(session_id: str, phase: str, object_type: str) -> list[dict]:
     try:
         session = svc.load_session(session_id)
         model   = svc.open_model(Path(session['aird_path']), resources=session.get('resources') or None)
-        return svc.search_by_name(model, phase, canonical, '')
+        return svc.search_by_name(model, phase, canonical, '',
+                                  include_teamcenter, teamcenter_base_url)
     except Exception as exc:
         return [{"error": str(exc)}]
 
@@ -721,6 +747,8 @@ def search_model_objects(
         phase:       One of OA, SA, LA, PA
         object_type: Object type within that phase — call list_object_types() for valid values
         name_query:  Substring to match against object names
+        include_teamcenter:  add each object's Teamcenter ids as `plm`
+        teamcenter_base_url: the user's Active Workspace address; adds links, implies the ids
     """
     canonical = _resolve_object_type(phase, object_type)
     if canonical is None:
@@ -729,7 +757,8 @@ def search_model_objects(
     try:
         session = svc.load_session(session_id)
         model   = svc.open_model(Path(session['aird_path']), resources=session.get('resources') or None)
-        return svc.search_by_name(model, phase, canonical, name_query)
+        return svc.search_by_name(model, phase, canonical, name_query,
+                                  include_teamcenter, teamcenter_base_url)
     except Exception as exc:
         return [{"error": str(exc)}]
 
@@ -739,17 +768,23 @@ def search_model_objects(
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def resolve_model_uuids(session_id: str, uuids: list[str]) -> dict:
+def resolve_model_uuids(
+    session_id: str, uuids: list[str],
+    include_teamcenter: bool = False, teamcenter_base_url: str = "",
+) -> dict:
     """Resolve UUIDs to model objects and save them to the session for fabric generation.
 
     Args:
         session_id: Session ID returned by clone_capella_repo
         uuids:      List of Capella object UUIDs to resolve
+        include_teamcenter:  add each object's Teamcenter ids as `plm`
+        teamcenter_base_url: the user's Active Workspace address; adds links, implies the ids
     """
     try:
         session              = svc.load_session(session_id)
         model                = svc.open_model(Path(session['aird_path']), resources=session.get('resources') or None)
-        resolved, not_found  = svc.resolve_uuids(model, uuids)
+        resolved, not_found  = svc.resolve_uuids(
+            model, uuids, include_teamcenter, teamcenter_base_url)
         session['resolved_uuids'] = [r['uuid'] for r in resolved]
         svc.save_session(session_id, session)
         return {"resolved": resolved, "not_found": not_found}
@@ -762,17 +797,28 @@ def resolve_model_uuids(session_id: str, uuids: list[str]) -> dict:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def generate_fabric(session_id: str) -> dict:
+def generate_fabric(
+    session_id: str,
+    include_teamcenter: bool = False, teamcenter_base_url: str = "",
+) -> dict:
     """Generate a YAML fabric for the resolved UUIDs in the session.
 
     Call resolve_model_uuids (or browse_model) first to populate the UUID list.
 
+    Teamcenter ids are left out by default because they make a large fabric
+    noticeably bigger. The response's `teamcenter` counts how many objects have
+    them. With a base URL, the fabric carries one `teamcenter_url_template`;
+    put an object's tcuid in it to get its link.
+
     Args:
         session_id: Session ID returned by clone_capella_repo
+        include_teamcenter:  add each object's Teamcenter ids as `plm`
+        teamcenter_base_url: the user's Active Workspace address; adds links, implies the ids
     """
     try:
         session = svc.load_session(session_id)
-        yaml_path, obj_count, artifact_count = svc.generate_fabric(session)
+        yaml_path, obj_count, artifact_count = svc.generate_fabric(
+            session, include_teamcenter, teamcenter_base_url)
         content = yaml_path.read_text(encoding='utf-8')
         return {
             "yaml_content":  content,
@@ -783,6 +829,7 @@ def generate_fabric(session_id: str) -> dict:
             # whether a fabric with none means "no traceability file" or "no
             # requirements linked to this selection" (cousin_back_log/note-0135).
             "traceability_artifacts": artifact_count,
+            "teamcenter":    session["teamcenter"],
             "filename":      yaml_path.name,
         }
     except Exception as exc:
@@ -886,6 +933,8 @@ def render_diagram_view(
     target:       str,
     aspect:       str = "",
     include_html: bool = False,
+    include_teamcenter: bool = False,
+    teamcenter_base_url: str = "",
 ) -> dict:
     """Render one view of the model as a self-contained HTML page to hand over.
 
@@ -952,11 +1001,17 @@ def render_diagram_view(
         target:       uuid or name of a model element, or of an existing diagram
         aspect:       which view, when the element offers several; omit for its default
         include_html: return the page body too; prefer the returned url
+        include_teamcenter:  return the target's Teamcenter ids as `plm`
+        teamcenter_base_url: the user's Active Workspace address; puts Open in
+                             Teamcenter links on the page
     """
     try:
         session = svc.load_session(session_id)
         commit = _head_summary(session_id).get("commit", "") or ""
-        result = svc.render_diagram_view(session, target, aspect=aspect, commit=commit)
+        result = svc.render_diagram_view(
+            session, target, aspect=aspect, commit=commit,
+            include_teamcenter=include_teamcenter,
+            teamcenter_base_url=teamcenter_base_url)
         # The link is the deliverable (OBS-0023). It is absent only when the
         # public base URL cannot be determined -- running over stdio, say --
         # and then `path` is still the handoff it always was.
@@ -1122,6 +1177,17 @@ def apply_model_patch(
             description: The charger's current state, each second
             source: !uuid <source-activity-uuid>
             target: !uuid <target-activity-uuid>
+
+        # Set Progress Status and/or Review on many elements at once. Choose
+        # them with select:, elements: or both. A property left out is not
+        # touched; null clears it. Set only what the human asked for --
+        # REVIEWED_OK records a person's judgement, never yours.
+        - management:
+            progress_status: TO_BE_REVIEWED
+            review: Check the mass budget
+            select: {phase: PA, object_type: Component, name_query: sensor, current_status: DRAFT}
+            elements: [<uuid>, <uuid>]
+            include_children: false
 
     Args:
         session_id:     Session ID from clone_capella_repo.

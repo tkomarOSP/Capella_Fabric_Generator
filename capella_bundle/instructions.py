@@ -115,6 +115,19 @@ looking at"; it is NOT a coverage list, and a count of 0 means either no \
 traceability file or none linked to this selection, not that the model has no \
 requirements.
 
+MANAGEMENT PROPERTIES. An object whose Progress Status or Review is set \
+carries `management`. Treat the status as that element's maturity, and say so \
+when you rely on something marked DRAFT or REWORK_NECESSARY. apply_model_patch \
+can set them on many elements at once; set only what the engineer asked for.
+
+TEAMCENTER. Ids and links are off by default to keep responses small; switch \
+them on only when the engineer wants them. `include_teamcenter` adds `plm` \
+ids. For links, ask ONCE for their Active Workspace address -- it is not in \
+the model -- and pass it as `teamcenter_base_url` from then on. A link opens \
+the revision recorded when the model was last saved to Teamcenter; an object \
+without `plm` has not been saved there. Report a requirement with whichever \
+system manages it, Teamcenter or Polarion, and do not prefer either.
+
 WRITING TO A MODEL. apply_model_patch applies a declarative YAML patch and \
 commits it locally; its own docstring carries the patch rules and the shapes \
 that are refused. Call verify_model afterwards, then push_model_changes when \

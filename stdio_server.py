@@ -579,7 +579,9 @@ def list_object_types() -> dict:
 
 
 @mcp.tool()
-def browse_model(session_id: str, phase: str, object_type: str) -> list[dict]:
+def browse_model(session_id: str, phase: str, object_type: str,
+                 include_teamcenter: bool = False,
+                 teamcenter_base_url: str = "") -> list[dict]:
     """List every object of one type within a Capella model phase.
 
     Call list_object_types() first for the valid combinations. object_type
@@ -594,16 +596,22 @@ def browse_model(session_id: str, phase: str, object_type: str) -> list[dict]:
         session_id: From open_model.
         phase: One of OA, SA, LA, PA.
         object_type: A type within that phase — list_object_types() has them.
+        include_teamcenter: Add each object's Teamcenter ids as `plm`.
+        teamcenter_base_url: The engineer's Active Workspace address. Adds
+            links, and implies the ids.
     """
     canonical = _resolve_object_type(phase, object_type)
     if canonical is None:
         raise _unknown_type(phase, object_type)
-    return svc.search_by_name(_model_for(session_id), phase, canonical, "")
+    return svc.search_by_name(_model_for(session_id), phase, canonical, "",
+                              include_teamcenter, teamcenter_base_url)
 
 
 @mcp.tool()
 def search_model_objects(session_id: str, phase: str, object_type: str,
-                         name_query: str) -> list[dict]:
+                         name_query: str,
+                         include_teamcenter: bool = False,
+                         teamcenter_base_url: str = "") -> list[dict]:
     """Search model objects by name — case-insensitive substring match.
 
     For a requirement imported from a document, `name_query` matches `name`,
@@ -617,16 +625,22 @@ def search_model_objects(session_id: str, phase: str, object_type: str,
         phase: One of OA, SA, LA, PA.
         object_type: A type within that phase — list_object_types() has them.
         name_query: Substring to match.
+        include_teamcenter: Add each object's Teamcenter ids as `plm`.
+        teamcenter_base_url: The engineer's Active Workspace address. Adds
+            links, and implies the ids.
     """
     canonical = _resolve_object_type(phase, object_type)
     if canonical is None:
         raise _unknown_type(phase, object_type)
     return svc.search_by_name(_model_for(session_id), phase, canonical,
-                              name_query)
+                              name_query, include_teamcenter,
+                              teamcenter_base_url)
 
 
 @mcp.tool()
-def resolve_model_uuids(session_id: str, uuids: list[str]) -> dict:
+def resolve_model_uuids(session_id: str, uuids: list[str],
+                        include_teamcenter: bool = False,
+                        teamcenter_base_url: str = "") -> dict:
     """Resolve UUIDs to model objects and record them for fabric generation.
 
     The resolved set is what generate_fabric works from, so call this (or
@@ -635,11 +649,15 @@ def resolve_model_uuids(session_id: str, uuids: list[str]) -> dict:
     Args:
         session_id: From open_model.
         uuids: Capella object UUIDs.
+        include_teamcenter: Add each object's Teamcenter ids as `plm`.
+        teamcenter_base_url: The engineer's Active Workspace address. Adds
+            links, and implies the ids.
     """
     record = _record(session_id)
     model = svc.open_model(Path(record["aird_path"]),
                            resources=record.get("resources") or None)
-    resolved, not_found = svc.resolve_uuids(model, uuids)
+    resolved, not_found = svc.resolve_uuids(
+        model, uuids, include_teamcenter, teamcenter_base_url)
     record["resolved_uuids"] = [row["uuid"] for row in resolved]
     svc.save_session(session_id, record)
     return {"resolved": resolved, "not_found": not_found}
@@ -663,7 +681,8 @@ def verify_model(session_id: str, phase: str) -> dict:
 
 
 @mcp.tool()
-def generate_fabric(session_id: str) -> dict:
+def generate_fabric(session_id: str, include_teamcenter: bool = False,
+                    teamcenter_base_url: str = "") -> dict:
     """Generate the YAML fabric for this session's resolved UUIDs.
 
     Call resolve_model_uuids first to populate the selection. The YAML comes
@@ -676,18 +695,28 @@ def generate_fabric(session_id: str) -> dict:
     is not a coverage list, and 0 means either no traceability file or none
     linked to this selection, not that the model has no requirements.
 
+    Teamcenter ids are left out by default because they make a large fabric
+    noticeably bigger; `teamcenter` in the response counts how many objects
+    have them. With a base URL the fabric carries one
+    `teamcenter_url_template`: put an object's tcuid in it to get its link.
+
     Args:
         session_id: From open_model.
+        include_teamcenter: Add each object's Teamcenter ids as `plm`.
+        teamcenter_base_url: The engineer's Active Workspace address. Adds
+            links, and implies the ids.
     """
     cfg, _sync = _opened(session_id)
     record = _record(session_id)
-    yaml_path, object_count, artifact_count = svc.generate_fabric(record)
+    yaml_path, object_count, artifact_count = svc.generate_fabric(
+        record, include_teamcenter, teamcenter_base_url)
     content = yaml_path.read_text(encoding="utf-8")
     published = _publish(cfg, yaml_path, move=False)
     return {
         "yaml_content": content,
         "object_count": object_count,
         "traceability_artifacts": artifact_count,
+        "teamcenter": record["teamcenter"],
         "filename": yaml_path.name,
         **_links(cfg, published),
     }
@@ -695,7 +724,9 @@ def generate_fabric(session_id: str) -> dict:
 
 @mcp.tool()
 def render_diagram_view(session_id: str, target: str, aspect: str = "",
-                        include_html: bool = False) -> dict:
+                        include_html: bool = False,
+                        include_teamcenter: bool = False,
+                        teamcenter_base_url: str = "") -> dict:
     """Render one view of the model as a self-contained HTML page to hand over.
 
     Use this when the engineer asks to SEE something rather than be told about
@@ -728,6 +759,9 @@ def render_diagram_view(session_id: str, target: str, aspect: str = "",
         target: uuid or name of a model element, or of an existing diagram.
         aspect: Which view, when the element offers several; omit for its default.
         include_html: Return the page body too; prefer the link.
+        include_teamcenter: Return the target's Teamcenter ids as `plm`.
+        teamcenter_base_url: The engineer's Active Workspace address. Puts
+            Open in Teamcenter links on the page.
     """
     cfg, _sync = _opened(session_id)
     record = _record(session_id)
@@ -737,7 +771,9 @@ def render_diagram_view(session_id: str, target: str, aspect: str = "",
     # harness can issue parallel tool calls -- so going through the service's
     # own entry point is what keeps that lock in force here.
     result = svc.render_diagram_view(record, target, aspect=aspect,
-                                     commit=_head_commit(cfg))
+                                     commit=_head_commit(cfg),
+                                     include_teamcenter=include_teamcenter,
+                                     teamcenter_base_url=teamcenter_base_url)
     rendered = Path(result.pop("path"))
     published = _publish(cfg, rendered, move=True)
     if include_html:
@@ -870,6 +906,22 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
 
     Endpoints must be `!uuid`; an activity created in the same patch is not
     supported, so create activities in one patch and wire them in the next.
+
+    Progress Status and Review can be set on many elements in one entry:
+
+        - management:
+            progress_status: TO_BE_REVIEWED
+            review: Check the mass budget
+            select: {phase: PA, object_type: Component, name_query: sensor, current_status: DRAFT}
+            elements: [<uuid>, <uuid>]
+            include_children: false
+
+    Choose elements with `select:`, `elements:` or both. A property left out
+    is not touched, and null clears it. `current_status: null` finds elements
+    with none. `include_children` covers named elements contained in each, but
+    not ports, parts or property values. Diagrams are set in Capella, and
+    requirements have neither property. **Set only what the engineer asked
+    for:** REVIEWED_OK records a person's judgement, never yours.
 
     **Refused rather than silently written as invalid XML:**
     `extend: component_exchanges:` and `extend: physical_links:` always, and

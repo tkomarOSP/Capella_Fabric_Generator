@@ -19,6 +19,7 @@ import zipfile
 import shutil
 import tempfile
 import threading
+import urllib.parse
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -32,7 +33,10 @@ import yaml
 import capellambse
 from capellambse import decl
 from capellambse import model as capellambse_model
+from capellambse.loader.core import VALID_EXTS, CorruptModelError
 from capella_tools.capellambse_yaml_manager import CapellaYAMLHandler
+
+import element_extras as extras
 
 # ---------------------------------------------------------------------------
 # Temp-directory layout:  <TEMP_BASE>/<session_id>/
@@ -485,7 +489,9 @@ def get_phase_types() -> dict[str, list[str]]:
     return {phase: list(types.keys()) for phase, types in PHASE_COLLECTIONS.items()}
 
 
-def search_by_name(model, phase: str, obj_type: str, name_query: str) -> list[dict]:
+def search_by_name(model, phase: str, obj_type: str, name_query: str,
+                   include_teamcenter: bool = False,
+                   teamcenter_base_url: str = '') -> list[dict]:
     """Return _object_info dicts from a phase+type collection matching name_query.
 
     Case-insensitive substring, matched against `name`, `long_name` and
@@ -501,6 +507,7 @@ def search_by_name(model, phase: str, obj_type: str, name_query: str) -> list[di
     if getter is None:
         return []
     q = name_query.strip().lower()
+    base = extras.normalise_base(teamcenter_base_url)
 
     def matches(obj) -> bool:
         if not q:
@@ -511,7 +518,8 @@ def search_by_name(model, phase: str, obj_type: str, name_query: str) -> list[di
                 return True
         return False
 
-    return [_object_info(obj) for obj in getter(model) if matches(obj)]
+    return [_object_info(obj, include_teamcenter, base)
+            for obj in getter(model) if matches(obj)]
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +618,8 @@ def _is_port(obj) -> bool:
     return type(obj).__name__.endswith('Port')
 
 
-def _object_info(obj) -> dict:
+def _object_info(obj, include_teamcenter: bool = False, tc_base: str = '') -> dict:
+    """One browse row. `tc_base` is already normalised, and implies the ids."""
     type_name = obj.__class__.__name__
     info = {
         'uuid': str(obj.uuid),
@@ -669,10 +678,20 @@ def _object_info(obj) -> dict:
     # modeller picked, which is why _model_wide exists) rather than a free win.
     elif _is_package(obj) and info['layer'] == '—':
         info['layer'] = package_phase(obj) or '—'
+    managed = extras.management(obj)
+    if managed:
+        info['management'] = managed
+    if include_teamcenter or tc_base:
+        plm = extras.plm_ids(obj)
+        if plm:
+            if tc_base:
+                plm['url'] = extras.object_url(tc_base, plm['tcuid'])
+            info['plm'] = plm
     return info
 
 
-def resolve_uuids(model, uuid_list: list[str]) -> tuple[list[dict], list[str]]:
+def resolve_uuids(model, uuid_list: list[str], include_teamcenter: bool = False,
+                  teamcenter_base_url: str = '') -> tuple[list[dict], list[str]]:
     """
     Attempt to resolve each UUID against the model.
 
@@ -680,12 +699,13 @@ def resolve_uuids(model, uuid_list: list[str]) -> tuple[list[dict], list[str]]:
         resolved  — list of info-dicts for found objects
         not_found — list of UUIDs that could not be resolved
     """
+    base = extras.normalise_base(teamcenter_base_url)
     resolved: list[dict] = []
     not_found: list[str] = []
     for u in uuid_list:
         try:
             obj = model.by_uuid(u)
-            resolved.append(_object_info(obj))
+            resolved.append(_object_info(obj, include_teamcenter, base))
         except Exception:
             not_found.append(u)
     return resolved, not_found
@@ -737,9 +757,15 @@ def _library_file_in_use() -> str:
         + (os.environ.get('CAPELLA_TOOLS_PATH') or 'unset') + ')')
 
 
-def generate_fabric(session: dict) -> tuple[Path, int, int]:
+def generate_fabric(session: dict, include_teamcenter: bool = False,
+                    teamcenter_base_url: str = '') -> tuple[Path, int, int]:
     """
     Re-open the model and generate a YAML fabric for the resolved UUIDs.
+
+    Progress Status and Review are written wherever they are set. Teamcenter
+    ids are opt-in because they grow a large fabric by a tenth or more; a base
+    URL implies them, and is written once as a template rather than as a link
+    per object. session['teamcenter'] is set to what was found either way.
 
     Returns:
         yaml_path      — Path to the written .txt file
@@ -758,6 +784,31 @@ def generate_fabric(session: dict) -> tuple[Path, int, int]:
     handler = CapellaYAMLHandler()
     handler.set_realized_refs(include_realized)
     handler.set_realizing_refs(include_realizing)
+
+    tc_base = extras.normalise_base(teamcenter_base_url)
+    with_tc = include_teamcenter or bool(tc_base)
+    tc_seen = {'mapped': 0, 'unmapped': 0}
+
+    def _extras_of(obj) -> dict:
+        if getattr(obj, '_element', None) is None:
+            return {}  # a published artifact, not a model object
+        out = {}
+        managed = extras.management(obj)
+        if managed:
+            out['management'] = managed
+        plm = extras.plm_ids(obj)
+        tc_seen['mapped' if plm else 'unmapped'] += 1
+        if plm and with_tc:
+            out['plm'] = plm
+        return out
+
+    # An older Capella_Tools ignores this. Say so instead of claiming ids that
+    # are not in the output.
+    if with_tc and not hasattr(CapellaYAMLHandler, 'extras'):
+        raise RuntimeError(
+            'This server\'s Capella_Tools is too old to write Teamcenter ids into a '
+            f'fabric. Update it and restart. The copy in use is {_library_file_in_use()}.')
+    handler.extras = _extras_of
 
     for u in uuid_list:
         try:
@@ -797,6 +848,11 @@ def generate_fabric(session: dict) -> tuple[Path, int, int]:
 
     handler.generate_yaml_referenced_objects()
     yaml_content = handler.get_yaml_content()
+    if tc_base:
+        yaml_content = yaml_content.replace(
+            '\n  objects:',
+            f'\n  teamcenter_url_template: {json.dumps(extras.url_template(tc_base))}\n  objects:', 1)
+    session['teamcenter'] = {**tc_seen, 'included': with_tc}
 
     # Count primary objects by occurrences of the primary_uuid key. Artifacts
     # render one too, so they are subtracted -- otherwise adding traceability
@@ -990,7 +1046,7 @@ _VIEW_CSS = """
 
 def render_view_html(obj, kind: str, aspect: str, svg: str,
                      elements: list[dict], commit: str,
-                     layout: str = 'computed') -> str:
+                     layout: str = 'computed', tc_url: str = '') -> str:
     """One self-contained page: the picture, and what is in it.
 
     EVERY model-derived string goes through html.escape. This is the hazard the
@@ -1003,19 +1059,28 @@ def render_view_html(obj, kind: str, aspect: str, svg: str,
     name = e(str(getattr(obj, 'name', '') or '(unnamed)'))
     title = f"{name} — {e(aspect.replace('_', ' '))}"
 
+    def tc_link(url: str) -> str:
+        return (f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">'
+                'Open in Teamcenter</a>') if url else ''
+
+    linked = bool(tc_url) or any((i.get('plm') or {}).get('url') for i in elements)
+
     rows = []
     for info in elements:
+        link = tc_link((info.get('plm') or {}).get('url', ''))
         rows.append(
             '<tr>'
             f'<td>{e(str(info.get("name", "")))}</td>'
             f'<td class="t">{e(str(info.get("type", "")))}</td>'
             f'<td class="t">{e(str(info.get("layer", "")))}</td>'
             f'<td class="t">{e(str(info.get("uuid", "")))}</td>'
-            '</tr>'
+            + (f'<td class="t">{link}</td>' if linked else '')
+            + '</tr>'
         )
     table = (
         '<table><thead><tr><th>Name</th><th>Type</th><th>Layer</th>'
-        '<th>UUID</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
+        '<th>UUID</th>' + ('<th>Teamcenter</th>' if linked else '')
+        + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
         if rows else '<p class="sub">No related elements resolved.</p>'
     )
 
@@ -1024,7 +1089,8 @@ def render_view_html(obj, kind: str, aspect: str, svg: str,
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>{title}</title><style>{_VIEW_CSS}</style></head><body><div class="wrap">'
         f'<h1>{title}</h1>'
-        f'<div class="sub">{e(kind)} · model at commit {e(commit)}</div>'
+        f'<div class="sub">{e(kind)} · model at commit {e(commit)}'
+        + (f' · {tc_link(tc_url)}' if tc_url else '') + '</div>'
         f'<div class="card">{_svg_img(svg)}</div>'
         f'<div class="card">{table}</div>'
         '<div class="foot">Generated by Cartenza from the Capella model. '
@@ -1169,7 +1235,8 @@ def stored_layout():
 
 
 def render_diagram_view(session: dict, target: str, aspect: str = '',
-                        commit: str = '') -> dict:
+                        commit: str = '', include_teamcenter: bool = False,
+                        teamcenter_base_url: str = '') -> dict:
     """Render one view of the model as a self-contained HTML page.
 
     `target` is a uuid or name, resolving to an existing diagram or to a model
@@ -1187,7 +1254,13 @@ def render_diagram_view(session: dict, target: str, aspect: str = '',
     naming rule so the two sides cannot disagree about what a hit looks like.
     It is None when no commit is known -- the website path unpacks a zip and
     has no git history, so there is nothing to key on and nothing to cache.
+
+    With `teamcenter_base_url` the page links to Teamcenter, and the name is
+    also keyed by that address: a saved page without links must not be reused
+    when links were asked for. `include_teamcenter` alone returns the target's
+    ids in the response and leaves the page as it was.
     """
+    tc_base = extras.normalise_base(teamcenter_base_url)
     aird_path = Path(session['aird_path'])
     session_id = session['session_id']
     model = open_model(aird_path, resources=session.get('resources') or None)
@@ -1219,7 +1292,7 @@ def render_diagram_view(session: dict, target: str, aspect: str = '',
             if _is_port(element):
                 continue
             try:
-                out.append(_object_info(element))
+                out.append(_object_info(element, tc_base=tc_base))
             except Exception:
                 continue
         return out
@@ -1274,17 +1347,20 @@ def render_diagram_view(session: dict, target: str, aspect: str = '',
             # naming what had been asked for instead. The fallback stays for
             # the genuine single-node case -- a top-level component with no
             # neighbours at its layer.
-            shown = _nodes_of(generated) or [_object_info(obj)]
+            shown = _nodes_of(generated) or [_object_info(obj, tc_base=tc_base)]
 
     if isinstance(svg, bytes):
         svg = svg.decode('utf-8')
 
-    page = render_view_html(obj, kind, chosen, svg, shown,
-                            commit or 'unknown', layout)
+    about = _object_info(obj, include_teamcenter, tc_base)
+    page = render_view_html(obj, kind, chosen, svg, shown, commit or 'unknown',
+                            layout, (about.get('plm') or {}).get('url', ''))
 
     out_dir = _session_dir(session_id)
     out_dir.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r'[^A-Za-z0-9._-]', '_', f"{getattr(obj, 'uuid', target)}__{chosen}")
+    if tc_base:
+        safe += '__tc' + hashlib.sha256(tc_base.encode('utf-8')).hexdigest()[:8]
     out_path = out_dir / f'view_{safe}.html'
     # newline='' so the bytes on disk are the bytes we built, on every
     # platform. Without it Windows rewrites each line ending on the way out,
@@ -1310,6 +1386,7 @@ def render_diagram_view(session: dict, target: str, aspect: str = '',
         'elements': len(shown),
         'layout': layout,
         'artifact_name': (f'capella_views/{safe}__{commit[:7]}.html' if commit else None),
+        **{key: about[key] for key in ('management', 'plm') if key in about},
     }
 
 
@@ -1973,20 +2050,195 @@ def _verify_created_exchanges(promises, checks: list[dict]) -> None:
             )
 
 
-def _preprocess_patch(model, patch_yaml: str) -> tuple[str, list[str], list[dict]]:
+_MANAGEMENT_KEYS = {'progress_status', 'review', 'select', 'elements', 'include_children'}
+_SELECT_KEYS = {'phase', 'object_type', 'name_query', 'current_status'}
+
+
+def _select_for_management(model, select, where: str) -> list:
+    """The elements a management `select:` names, main model only."""
+    if not isinstance(select, dict) or set(select) - _SELECT_KEYS:
+        raise ValueError(f"{where}: select takes {', '.join(sorted(_SELECT_KEYS))}.")
+    phase = str(select.get('phase') or '').strip().upper()
+    wanted = re.sub(r'[_-]+', ' ', str(select.get('object_type') or '')).strip().lower()
+    types = {t.lower(): t for t in get_phase_types().get(phase, [])}
+    if wanted not in types:
+        raise ValueError(
+            f"{where}: select needs a phase (OA, SA, LA, PA) and an object_type "
+            f"that list_object_types() lists for it. Got {select.get('phase')!r} / "
+            f"{select.get('object_type')!r}.")
+    rows = search_by_name(model, phase, types[wanted], str(select.get('name_query') or ''))
+    found = [model.by_uuid(u) for u in dict.fromkeys(r['uuid'] for r in rows)]
+    found = [o for o in found if extras.in_main_model(model, o)]
+    if 'current_status' in select:
+        found = [o for o in found if extras.can_hold_status(o)
+                 and extras.status_name(o) == select['current_status']]
+    return found
+
+
+def _take_management_entries(model, patch_data: list) -> list[dict]:
+    """Remove the `management:` entries from a patch and validate them.
+
+    capellambse can set a status only by the uuid of a literal that differs in
+    every model, and cannot clear one at all, so these are applied directly.
+    Everything that can be refused is refused here, before anything changes.
+    """
+    changes: list[dict] = []
+    remaining: list = []
+    for position, item in enumerate(patch_data, start=1):
+        if not isinstance(item, dict) or 'management' not in item:
+            remaining.append(item)
+            continue
+        where = f"Patch entry #{position} (management)"
+        spec = item['management']
+        if len(item) != 1 or not isinstance(spec, dict) or set(spec) - _MANAGEMENT_KEYS:
+            raise ValueError(
+                f"{where}: must stand alone and takes only "
+                f"{', '.join(sorted(_MANAGEMENT_KEYS))}.")
+        if not {'progress_status', 'review'} & set(spec):
+            raise ValueError(f"{where}: give progress_status, review or both.")
+        if not isinstance(spec.get('include_children', False), bool):
+            raise ValueError(f"{where}: include_children must be true or false.")
+
+        literals = extras.status_literals(model)
+        select = spec.get('select')
+        names = [spec.get('progress_status')]
+        if isinstance(select, dict):
+            names.append(select.get('current_status'))
+        for name in names:
+            if name is not None and name not in literals:
+                raise ValueError(
+                    f"{where}: this model has no progress status {name!r}. "
+                    f"It defines: {', '.join(literals) or 'none'}.")
+        if not isinstance(spec.get('review'), (str, type(None))):
+            raise ValueError(f"{where}: review must be text, or null to clear it.")
+
+        listed = spec.get('elements') or []
+        if not isinstance(listed, list):
+            raise ValueError(f"{where}: elements must be a list of uuids.")
+        targets: dict[str, object] = {}
+        for ref in listed:
+            wanted = str(ref.value if isinstance(ref, _UUIDRef) else ref)
+            try:
+                obj = model.by_uuid(wanted)
+            except Exception:
+                raise ValueError(f"{where}: no element has uuid {wanted}.") from None
+            if not extras.in_main_model(model, obj):
+                raise ValueError(
+                    f"{where}: {wanted} belongs to a dependency library. "
+                    "Change it in that library's own repository.")
+            targets[wanted] = obj
+        if select is not None:
+            for obj in _select_for_management(model, select, where):
+                targets[str(obj.uuid)] = obj
+        if not targets:
+            raise ValueError(f"{where}: no elements match, so there is nothing to set.")
+        for key, obj in targets.items():
+            if not extras.can_hold_status(obj):
+                raise ValueError(
+                    f"{where}: {type(obj).__name__} {key} cannot take a status or review "
+                    "here. Requirements have neither, and a diagram's are set in Capella.")
+
+        skipped = 0
+        if spec.get('include_children'):
+            for parent in list(targets.values()):
+                for element in model._loader.iterdescendants(parent._element):
+                    if not element.get('id') or element.get('id') in targets:
+                        continue
+                    try:
+                        child = model.by_uuid(element.get('id'))
+                        wanted_child = extras.worth_a_status(child)
+                    except Exception:
+                        wanted_child = False
+                    if wanted_child:
+                        targets[element.get('id')] = child
+                    else:
+                        skipped += 1
+        changes.append({'spec': spec, 'targets': list(targets.values()),
+                        'literals': literals, 'children_skipped': skipped})
+    patch_data[:] = remaining
+    return changes
+
+
+def _apply_management(changes: list[dict]) -> list[dict]:
+    """Set what _take_management_entries validated, and report what changed."""
+    reports = []
+    for change in changes:
+        spec = change['spec']
+        changed, previous = 0, {}
+        for obj in change['targets']:
+            before = (extras.status_name(obj), obj._element.get('review') or None)
+            if 'progress_status' in spec:
+                label = before[0] or 'not set'
+                previous[label] = previous.get(label, 0) + 1
+                extras.set_status(obj, change['literals'].get(spec['progress_status']))
+            if 'review' in spec:
+                extras.set_review(obj, spec['review'])
+            changed += before != (extras.status_name(obj), obj._element.get('review') or None)
+        report = {'changed': changed, 'already_set': len(change['targets']) - changed}
+        if 'progress_status' in spec:
+            report['previous_status'] = previous
+        if spec.get('include_children'):
+            report['children_skipped'] = change['children_skipped']
+        reports.append(report)
+    return reports
+
+
+def _save_model(model) -> None:
+    """Save, allowing for the one harmless reason capellambse refuses.
+
+    A model published with Publication for Capella references a .traceability
+    file. capellambse does not know that type, so it marks the model possibly
+    corrupt and then refuses every save (Fabric_MCP_Issues/OBS-0022). The file
+    holds no model content and is never written here, and the clone is a git
+    checkout, so the previous state is recoverable. Any other ignored file may
+    be real model content and is still refused. So are uuids repeated across
+    files, checked here because capellambse 0.8.1's own check never fires: it
+    compares each file against a set it does not fill.
+    """
+    try:
+        model.save()
+        return
+    except CorruptModelError:
+        ignored = set()
+        for tree in model._loader.trees.values():
+            refs = [h.split('#')[0] for h in tree.root.xpath('.//referencedAnalysis/@href')]
+            refs += tree.root.xpath('.//semanticResources/text()')
+            ignored |= {urllib.parse.unquote(str(r)) for r in refs
+                        if Path(urllib.parse.unquote(str(r))).suffix not in VALID_EXTS}
+        if not ignored:
+            raise
+        unknown = sorted(r for r in ignored if not r.endswith('.traceability'))
+        if unknown:
+            raise ValueError(
+                'Not saved: the model references files this server cannot read, so '
+                f'saving could lose content: {", ".join(unknown)}') from None
+    seen: set[str] = set()
+    for path, tree in model._loader.trees.items():
+        ids = set(tree.enumerate_uuids())
+        if seen & ids:
+            raise ValueError(
+                f'Not saved: {path.name} repeats uuids already used in another file '
+                f'of this model, for example {sorted(seen & ids)[0]}.')
+        seen |= ids
+    model.save(i_have_a_recent_backup=True)
+
+
+def _preprocess_patch(model, patch_yaml: str) -> tuple[str, list[str], list[dict], list[dict]]:
     """Parse patch YAML, enforce ARCADIA type conventions, re-serialize.
 
     Returns the processed YAML, any promise_ids needing a default
-    min_card/max_card stamped after decl.apply() runs (note-0044), and a
+    min_card/max_card stamped after decl.apply() runs (note-0044), a
     descriptor per OA interaction created via the exchange: shorthand for
-    apply_patch to read back afterwards (OBS-0002).
+    apply_patch to read back afterwards (OBS-0002), and the validated
+    management: entries for apply_patch to set.
     """
     try:
         patch_data = yaml.load(patch_yaml, Loader=_PatchLoader)
     except yaml.YAMLError:
-        return patch_yaml, [], []  # pass through; decl.apply() will surface the error
+        return patch_yaml, [], [], []  # pass through; decl.apply() will surface the error
     if not isinstance(patch_data, list):
-        return patch_yaml, [], []
+        return patch_yaml, [], [], []
+    management = _take_management_entries(model, patch_data)
     # Expansion first, so the guard below inspects what it produced.
     exchange_checks = _expand_oa_exchanges(model, patch_data)
     _reject_unsupported_exchange_creation(model, patch_data)
@@ -1996,7 +2248,7 @@ def _preprocess_patch(model, patch_yaml: str) -> tuple[str, list[str], list[dict
     _enforce_pv_types(patch_data)
     cardinality_promise_ids = _default_cardinality_promises(patch_data)
     processed = yaml.dump(patch_data, Dumper=_PatchDumper, default_flow_style=False, allow_unicode=True)
-    return processed, cardinality_promise_ids, exchange_checks
+    return processed, cardinality_promise_ids, exchange_checks, management
 
 
 def apply_patch(session: dict, patch_yaml: str) -> dict:
@@ -2004,7 +2256,8 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
     aird_path = Path(session['aird_path'])
     model = open_model(aird_path, resources=session.get('resources') or None)
     try:
-        processed_yaml, cardinality_promise_ids, exchange_checks = _preprocess_patch(model, patch_yaml)
+        (processed_yaml, cardinality_promise_ids, exchange_checks,
+         management) = _preprocess_patch(model, patch_yaml)
         promises = decl.apply(model, io.StringIO(processed_yaml))
         _verify_created_exchanges(promises, exchange_checks)
         for pid in cardinality_promise_ids:
@@ -2015,10 +2268,11 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
                 obj.min_card = capellambse_model.NewObject('LiteralNumericValue', value='1')
             if getattr(obj, 'max_card', 'n/a') is None:
                 obj.max_card = capellambse_model.NewObject('LiteralNumericValue', value='1')
+        managed = _apply_management(management)
+        _save_model(model)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
-    model.save()
-    return {"status": "ok"}
+    return {"status": "ok", **({"management": managed} if managed else {})}
 
 
 # ---------------------------------------------------------------------------
