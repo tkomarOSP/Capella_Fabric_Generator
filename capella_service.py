@@ -648,6 +648,11 @@ def _object_info(obj, include_teamcenter: bool = False, tc_base: str = '') -> di
         info['prefix'] = str(prefix).strip()
     if hasattr(obj, 'is_actor'):
         info['is_actor'] = bool(obj.is_actor)
+    # A physical node and the behavior deployed on it usually share a name, and
+    # each has its own status and its own Teamcenter object (OBS-0024).
+    nature = getattr(getattr(obj, 'nature', None), 'name', None)
+    if nature in ('NODE', 'BEHAVIOR'):
+        info['nature'] = nature
     # A diagram's class name carries no layer, so _layer_from_type returns "—"
     # for every one of them. Its viewpoint is the real answer, and now that a
     # phase browse deliberately includes cross-cutting diagrams (see

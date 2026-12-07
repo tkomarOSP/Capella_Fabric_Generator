@@ -80,6 +80,12 @@ check("management always, plm only when asked", "management" in row() and "plm" 
 check("each row carries its own link", row(teamcenter_base_url=BASE)["plm"]["url"] == BASE + ROUTE + "ab$Cd_9")
 check("resolve does the same", svc.resolve_uuids(m, [comps[0]], teamcenter_base_url=BASE)[0][0]["plm"]["url"].startswith(BASE))
 
+pa = svc.search_by_name(m, "PA", "Component", "")
+natures = {r["uuid"]: r.get("nature") for r in pa}
+check("a physical component says node or behavior", {"NODE", "BEHAVIOR"} <= set(natures.values())
+      and all(n is None or n == m.by_uuid(u)._element.get("nature") for u, n in natures.items()), set(natures.values()))
+check("and nothing else does", "nature" not in row())
+
 print("4. bad Teamcenter data never costs the caller the answer")
 for bad in ("{not json", '{"nodes": 5}', '{"nodes": [null]}', "[]"):
     broken = copy(f"broken{abs(hash(bad))}")
