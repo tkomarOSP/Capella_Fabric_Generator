@@ -1686,6 +1686,7 @@ def _expand_port_exchange(model, item: dict, spec: dict, source, target) -> dict
         owner = _resolve_exchange_endpoint(model, spec['owner'], 'owner', name)
     planned = connections.plan(model, source, target, name, owner)
     promise_id = spec.get('promise_id') or f"_xch_{uuid.uuid4().hex}"
+    source, target = planned['ends']
     ends = [_UUIDRef(source.uuid), _UUIDRef(target.uuid)]
     child: dict = {'_type': planned['class'], 'name': name, 'promise_id': promise_id}
     if planned['class'] == 'PhysicalLink':
@@ -1905,6 +1906,8 @@ def _check_connections(model, parent_ref, attribute: str, children) -> None:
         if planned['kind'] and child.setdefault('kind', planned['kind']) != planned['kind']:
             raise ValueError(f"'{name}' must have kind {planned['kind']} between these ports. "
                              "Leave kind: out to have it set.")
+        if planned['kind']:
+            child['source'], child['target'] = (_UUIDRef(end.uuid) for end in planned['ends'])
 
 
 _PORT_ATTRS = frozenset({'outputs', 'inputs', 'ports', 'physical_ports'})

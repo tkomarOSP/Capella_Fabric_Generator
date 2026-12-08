@@ -105,7 +105,11 @@ def _label(port) -> str:
 
 
 def plan(model, source, target, name: str, owner=None) -> dict:
-    """What to create between two ports: {class, owner, attribute, kind}.
+    """What to create between two ports: {class, owner, attribute, kind, ends}.
+
+    `ends` can differ from the order given: Capella stores a delegation from
+    the outer component to the inner one, even when the flow goes out. It
+    accepts the other order but never draws it.
 
     Raises ValueError, naming the reason, for anything Capella would not draw.
     """
@@ -141,6 +145,7 @@ def plan(model, source, target, name: str, owner=None) -> dict:
     in_a, in_b = {x.uuid for x in up_a}, {x.uuid for x in up_b}
     nested = a.uuid in in_b or b.uuid in in_a
     kind = None
+    ends = (source, target)
     if connection == 'FunctionalExchange':
         if class_of(source) != 'FunctionOutputPort' or class_of(target) != 'FunctionInputPort':
             raise ValueError(f"{where} must run from an output port to an input port. Got "
@@ -170,6 +175,8 @@ def plan(model, source, target, name: str, owner=None) -> dict:
                     f"{where} joins a component to one inside it, which is a delegation, so both "
                     f"ports must face the same way. {_label(source)} is {out or 'unset'}; "
                     f"{_label(target)} is {into or 'unset'}.")
+            if b.uuid in in_a:
+                ends = (target, source)
         else:
             kind = 'ASSEMBLY' if kinds == {'STANDARD'} else 'FLOW'
             if out == 'IN' or into == 'OUT':
@@ -191,7 +198,7 @@ def plan(model, source, target, name: str, owner=None) -> dict:
             f"owner of a {connection} must contain both ends. Leave owner: out to have it computed.")
     if not extras.in_main_model(model, owner):
         raise ValueError(f"{where} would be stored in a dependency library.")
-    return {'class': connection, 'owner': owner, 'kind': kind,
+    return {'class': connection, 'owner': owner, 'kind': kind, 'ends': ends,
             'attribute': attribute_for(connection, owner)}
 
 

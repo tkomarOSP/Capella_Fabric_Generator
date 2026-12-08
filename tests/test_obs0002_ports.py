@@ -118,6 +118,22 @@ check("a hand-written entry is accepted, and gets its kind", byhand and byhand[0
 up = patch(f"- exchange: {{name: Higher, source: !uuid {la['ci']}, target: !uuid {la['cd']}, "
            f"owner: !uuid {original['la']['pkg']}, promise_id: x}}")
 check("owner: files a connection higher", opened().by_uuid(up["x"]).parent.uuid == original["la"]["pkg"])
+for label, text in (
+    ("exchange:", f"- exchange: {{name: Out, source: !uuid {{i}}, target: !uuid {la['cx']}, promise_id: x}}"),
+    ("by hand", f"""
+- parent: !uuid {la['c2']}
+  extend:
+    component_exchanges: [{{name: Out, source: !uuid {{i}}, target: !uuid {la['cx']}, promise_id: x}}]
+""")):
+    inner_out = patch(f"""
+- parent: !uuid {la['c3']}
+  extend: {{ports: [{{name: Out, orientation: OUT, promise_id: i}}]}}
+""")["i"]
+    new = patch(text.replace("{i}", inner_out))["x"]
+    got = opened().by_uuid(new)
+    # Seen in Capella: the other order is accepted but never drawn.
+    check(f"an outward delegation is stored outer to inner ({label})",
+          (got.source.uuid, got.target.uuid, got.kind.name) == (la["cx"], inner_out, "DELEGATION"))
 std = patch(f"""
 - parent: !uuid {la['c1']}
   extend: {{ports: [{{name: Api, kind: STANDARD, promise_id: s1}}]}}
