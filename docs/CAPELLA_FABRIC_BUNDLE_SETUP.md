@@ -299,7 +299,7 @@ agent can be working in two different profiles.
 
 ## 6. Checking it works
 
-1. Start the agent. It should list **16** tools.
+1. Start the agent. It should list **17** tools.
 2. Ask it what models it has. Expect it to ask which profile first, listing
    what each one holds, and to wait for your answer rather than picking one.
 3. Ask it to open one. Expect a `session_id`, a `commit`, and `synced`. An open

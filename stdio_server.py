@@ -10,7 +10,7 @@ assignment onto ``capella_service._session_dir``, installed from
 ``capella_bundle.session``. That is what lets a live hosted service and a
 desktop server share a 2000-line model layer.
 
-Sixteen tools, registered here rather than filtered out of the hosted server.
+Seventeen tools, registered here rather than filtered out of the hosted server.
 The hosted ``mcp_server`` registers 14 at module scope, so there is no point at
 which a subset could be chosen, and importing it to get at them would start a
 second ``FastMCP``, pull in Starlette and an HTTP transport, and run its
@@ -26,10 +26,10 @@ optional ``auth`` probe. The split:
      12 keepers, 2 of them renamed for what they now do:
                            clone_capella_repo -> open_model  (never clones)
                            cleanup_session    -> close_model (never deletes)
-     +4 local-only         setup_model, use_profile, list_my_scopes,
-                           generate_viewer_link
+     +5 local-only         setup_model, use_profile, list_my_scopes,
+                           generate_viewer_link, modeling_guidelines
     ---
-     16
+     17
 
 **Absent, not erroring.** A tool that exists and answers "that needs the
 Cartenza website" is worse than one that was never advertised: a harness
@@ -107,6 +107,11 @@ _OPEN: dict[str, tuple[ModelConfig, dict[str, Any]]] = {}
 #: A missing profile must surface as a readable error from a tool, not as an
 #: ImportError nobody can act on.
 _PROFILE: Optional[bsettings.Profile] = None
+
+
+#: The master copy. The hosted product's Member Handbook (mcp_tools/note-0008)
+#: carries the same guidelines; carry a change here over to it.
+GUIDELINES = Path(__file__).parent / "capella_bundle" / "modeling_guidelines.md"
 
 
 def _profile() -> bsettings.Profile:
@@ -576,6 +581,18 @@ def list_object_types() -> dict:
     it. No session required — call it before browsing if unsure what is there.
     """
     return svc.get_phase_types()
+
+
+@mcp.tool()
+def modeling_guidelines() -> str:
+    """Guidelines for building a Capella model from an existing design.
+
+    Call this BEFORE converting a SysML v1 model, a boundary diagram or a
+    similar source: which Arcadia layer to build in, what each kind of element
+    becomes, and what to agree with the engineer first. If their team keeps
+    its own version, follow that one instead. No session required.
+    """
+    return GUIDELINES.read_text(encoding="utf-8")
 
 
 @mcp.tool()

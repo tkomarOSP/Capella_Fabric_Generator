@@ -6,7 +6,7 @@ underneath it -- which step 4 already covers against real git repositories.
 
 The cases, and why each is here rather than assumed:
 
-1. **The 14 -> 16 derivation, computed rather than restated.** The hosted
+1. **The 14 -> 17 derivation, computed rather than restated.** The hosted
    server's tool count is read out of its source, so the arithmetic in this
    server's own docstring cannot quietly stop matching the server it is
    derived from. A hosted tool added later breaks this test, which is the
@@ -34,7 +34,7 @@ The cases, and why each is here rather than assumed:
    the clone.
 8. **A real stdio handshake.** ``initialize`` and ``tools/list`` over actual
    pipes, against the launcher the setup page prints -- which is the only
-   assertion that distinguishes "sixteen tools are registered" from "a
+   assertion that distinguishes "seventeen tools are registered" from "a
    working stdio server". It also proves nothing but JSON-RPC reaches stdout:
    every line is parsed, so a banner printed to the wrong stream fails here
    rather than in a harness.
@@ -102,7 +102,7 @@ import stdio_server as server  # noqa: E402
 HOSTED = (REPO / "mcp_server.py").read_text(encoding="utf-8")
 
 # ---------------------------------------------------------------------------
-print("1. Sixteen tools, and the derivation from the hosted fourteen")
+print("1. Seventeen tools, and the derivation from the hosted fourteen")
 # ---------------------------------------------------------------------------
 
 LOCAL = {
@@ -111,6 +111,7 @@ LOCAL = {
     "search_model_objects", "resolve_model_uuids", "verify_model",
     "generate_fabric", "render_diagram_view", "generate_viewer_link",
     "apply_model_patch", "push_model_changes", "pull_model_changes",
+    "modeling_guidelines",
 }
 
 # Read out of the hosted source rather than restated, and WITHOUT importing
@@ -124,22 +125,22 @@ registered = {tool.name for tool in TOOLS}
 
 check("the hosted server still has exactly fourteen tools",
       len(hosted_names) == 14, f"{len(hosted_names)}: {sorted(hosted_names)}")
-check("this server registers exactly sixteen",
-      len(registered) == 16, f"{len(registered)}: {sorted(registered)}")
-check("...and they are the sixteen named in its docstring",
+check("this server registers exactly seventeen",
+      len(registered) == 17, f"{len(registered)}: {sorted(registered)}")
+check("...and they are the seventeen named in its docstring",
       registered == LOCAL, str(registered ^ LOCAL))
 
 HOSTED_ONLY = {"begin_connect"}
 MOVED_TO_SETUP = {"add_dependency_repo"}
 RENAMED = {"clone_capella_repo": "open_model", "cleanup_session": "close_model"}
 LOCAL_ONLY = {"setup_model", "use_profile", "list_my_scopes",
-              "generate_viewer_link"}
+              "generate_viewer_link", "modeling_guidelines"}
 
 keepers = hosted_names - HOSTED_ONLY - MOVED_TO_SETUP
 check("fourteen minus one hosted-only minus one moved leaves twelve keepers",
       len(keepers) == 12, f"{len(keepers)}: {sorted(keepers)}")
-check("twelve keepers plus four local-only is sixteen",
-      len(keepers) + len(LOCAL_ONLY) == 16)
+check("twelve keepers plus five local-only is seventeen",
+      len(keepers) + len(LOCAL_ONLY) == 17)
 for old, new in RENAMED.items():
     check(f"{old} is absent and {new} is present",
           old not in registered and new in registered)
@@ -173,6 +174,14 @@ secretish = sorted(
 )
 check("no tool takes a credential as an argument", not secretish, str(secretish))
 
+guide = server.modeling_guidelines()
+check("modeling_guidelines returns the layer defaults, with no model open",
+      "Logical Architecture" in guide and "Physical Architecture" in guide, guide[:200])
+check("...and sends the agent to the team's own version first",
+      "follow that one instead" in guide)
+check("...and names nothing that exists only in the hosted product",
+      not re.search(r"cartenza|connect code|handbook", guide, re.I))
+
 # ---------------------------------------------------------------------------
 print("\n2. The instructions were written for here, not trimmed from hosted")
 # ---------------------------------------------------------------------------
@@ -196,7 +205,7 @@ for phrase in HOSTED_ONLY_PHRASES:
 
 for named in ["list_my_scopes", "use_profile", "setup_model", "open_model",
               "push_model_changes", "apply_model_patch",
-              "generate_viewer_link", "list_object_types"]:
+              "generate_viewer_link", "list_object_types", "modeling_guidelines"]:
     check(f"{named} is named, so an agent knows the sequence",
           named in TEXT)
 
@@ -628,8 +637,8 @@ if len(parsed) >= 2:
     check("...which are the ones written for here",
           "cartenza.ai" not in served.lower())
     names = sorted(t["name"] for t in (tools.get("result") or {}).get("tools", []))
-    check("tools/list returns the sixteen over the wire",
-          len(names) == 16 and set(names) == LOCAL, str(names))
+    check("tools/list returns the seventeen over the wire",
+          len(names) == 17 and set(names) == LOCAL, str(names))
 
 # setup_model() hands over a loopback link with a one-time token. The page
 # itself, its guards and its forms are test_setup_page.py's subject; what is

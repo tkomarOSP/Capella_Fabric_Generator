@@ -1,5 +1,5 @@
 """The local server must reach nothing hosted, nothing Cartenza, and advertise
-exactly the sixteen tools it supports -- measured over a real stdio session.
+exactly the seventeen tools it supports -- measured over a real stdio session.
 
 Step 8 of the stdio plan, modelled on the notebook's own boundary test.
 
@@ -333,6 +333,7 @@ EXPECTED = {
     "search_model_objects", "resolve_model_uuids", "verify_model",
     "generate_fabric", "render_diagram_view", "generate_viewer_link",
     "apply_model_patch", "push_model_changes", "pull_model_changes",
+    "modeling_guidelines",
 }
 
 MUST_BE_ABSENT = {
@@ -348,7 +349,7 @@ MUST_BE_ABSENT = {
 }
 
 in_process = set(info["tools"])
-check("the server registers exactly sixteen tools", len(in_process) == 16,
+check("the server registers exactly seventeen tools", len(in_process) == 17,
       f"{len(in_process)}: {sorted(in_process)}")
 check("...and they are exactly the expected set", in_process == EXPECTED,
       str(in_process ^ EXPECTED))
@@ -359,14 +360,14 @@ HOSTED_ONLY = {"begin_connect"}
 MOVED = {"add_dependency_repo"}
 RENAMED = {"clone_capella_repo": "open_model", "cleanup_session": "close_model"}
 LOCAL_ONLY = {"setup_model", "use_profile", "list_my_scopes",
-              "generate_viewer_link"}
+              "generate_viewer_link", "modeling_guidelines"}
 
 check("the hosted server still has fourteen tools", len(hosted_tools) == 14,
       f"{len(hosted_tools)}: {sorted(hosted_tools)}")
 keepers = hosted_tools - HOSTED_ONLY - MOVED
 check("...minus one hosted-only and one moved leaves twelve",
       len(keepers) == 12, f"{len(keepers)}: {sorted(keepers)}")
-check("...and twelve plus four local-only is sixteen",
+check("...and twelve plus five local-only is seventeen",
       len(keepers) + len(LOCAL_ONLY) == len(EXPECTED))
 print(f"  hosted {len(hosted_tools)} - {len(HOSTED_ONLY)} hosted-only "
       f"- {len(MOVED)} moved = {len(keepers)} keepers "
@@ -457,7 +458,7 @@ try:
                "params": {}})
     listed = wire.read()
     wire_tools = {t["name"] for t in ((listed or {}).get("result") or {}).get("tools", [])}
-    check("the wire lists exactly the same sixteen", wire_tools == EXPECTED,
+    check("the wire lists exactly the same seventeen", wire_tools == EXPECTED,
           f"only wire: {sorted(wire_tools - EXPECTED)}; "
           f"only in-process: {sorted(EXPECTED - wire_tools)}")
     for name in sorted(MUST_BE_ABSENT):
@@ -601,4 +602,4 @@ if failures:
         print(f"  - {name}")
     sys.exit(1)
 print("capella boundary: nothing hosted or Cartenza reached, "
-      "and the wire lists exactly sixteen")
+      "and the wire lists exactly seventeen")

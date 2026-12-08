@@ -157,6 +157,10 @@ discard_local_changes=True takes the remote's version and lists what it \
 dropped, so it can be reapplied -- never set it without saying first exactly \
 what will be discarded.
 
+BUILDING A MODEL FROM AN EXISTING DESIGN, such as a SysML v1 model or a \
+boundary diagram: call modeling_guidelines() first. If the engineer's team \
+keeps its own version, follow that one instead.
+
 If a model depends on library repositories, they are declared and cloned on \
 the setup page, not here. open_model reports any that are missing by name, \
 because cross-references into a library that is not on disk fail in a way \
