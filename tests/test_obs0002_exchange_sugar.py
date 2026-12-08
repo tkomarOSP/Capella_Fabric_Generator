@@ -121,7 +121,7 @@ def sugar(**spec):
 
 
 def expand(patch):
-    return svc._expand_oa_exchanges(model, patch)
+    return svc._expand_exchanges(model, patch)
 
 
 def refuses(patch, *required, forbidden=("Traceback", "KeyError", "Invalid type hint")):
@@ -286,16 +286,16 @@ svc._reject_unsupported_exchange_creation(model, canonical(
 print("guard: a hand-written canonical interaction under an activity is allowed")
 
 guard_refuses([{"parent": svc._UUIDRef("u-root"), "extend": {"component_exchanges": [{"name": "x"}]}}],
-              "component_exchanges", "backing ports", "note-0017")
+              "component_exchanges", "no valid source", "note-0017")
 guard_refuses([{"parent": svc._UUIDRef("u-root"), "extend": {"physical_links": [{"name": "x"}]}}],
-              "physical_links", "backing ports")
-print("guard: component_exchanges and physical_links are still refused outright")
+              "physical_links", "no valid source")
+print("guard: component_exchanges and physical_links with no ends are refused")
 
 guard_refuses(canonical("u-sf", name="x", source=svc._UUIDRef("u-a1"), target=svc._UUIDRef("u-a2")),
-              "under a SystemFunction", "no ports", "note-0017")
+              "OperationalActivity", "not a port")
 guard_refuses(canonical("u-ent", name="x", source=svc._UUIDRef("u-a1"), target=svc._UUIDRef("u-a2")),
-              "under a Entity", "CommunicationMean")
-print("guard: exchanges under a non-activity parent are refused, naming the class")
+              "OperationalActivity", "not a port")
+print("guard: activities cannot be wired under a non-activity parent")
 
 guard_refuses([{"parent": svc._PromiseRef("new"), "extend": {"exchanges": [{"name": "x"}]}}],
               "!promise", "has to exist already")

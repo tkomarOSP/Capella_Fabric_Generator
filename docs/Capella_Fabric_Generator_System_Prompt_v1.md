@@ -173,9 +173,54 @@ Optional `owner: !uuid <activity>` files it higher (it must still contain both e
 
 Three things get a patch refused here: an endpoint that is not an operational activity, two endpoints with no common activity to own the interaction (nest them, or pass `owner:`), and an endpoint given as `!promise` — wiring an activity created in the *same* patch is not supported yet, so create the activities in one patch and wire them in the next.
 
-#### Elements this tool will not create — build these in the Capella desktop editor instead
+#### Ports, exchanges and physical links at SA, LA and PA
 
-`apply_model_patch` **rejects** `extend: component_exchanges:` and `extend: physical_links:` in every phase, and `extend: exchanges:` whose parent is **not** an `OperationalActivity` — with a clear error rather than silently producing invalid XML. That covers SA/LA/PA function-to-function exchanges and OA *entity* `CommunicationMean`s, which all connect ports this tool doesn't create or validate. Create those directly in Capella Studio. Note the rule is on the parent's class, not the phase: OA is not uniformly port-free — an `OperationalActivity` has no port containment, but an `oa.Entity` does. Renaming or retagging an *existing* exchange or link is fine via `set: name:`/`set: description:` throughout.
+Three patches, each using the uuids the one before it returned under `created`:
+
+| Level | 1. Elements | 2. Ports | 3. Connections |
+|---|---|---|---|
+| Functions | `functions:` | `outputs:`, `inputs:` | functional exchange |
+| Components | `components:` | `ports:` with `orientation:` | component exchange |
+| Nodes | components, at PA with `nature: NODE` | `physical_ports:` | physical link |
+
+```yaml
+# Patch 2: ports. A promise_id makes the response return the uuid.
+- parent: !uuid <function-uuid>
+  extend:
+    outputs: [{name: Exhaust Temperature, promise_id: t_out}]
+- parent: !uuid <component-uuid>
+  extend:
+    ports: [{name: CAN, orientation: INOUT, promise_id: can}]
+- parent: !uuid <node-uuid>
+  extend:
+    physical_ports: [{name: Harness J1, promise_id: j1}]
+```
+
+```yaml
+# Patch 3: connections. The ports decide which kind is created.
+- exchange:
+    name: Exhaust Temperature
+    source: !uuid <port-uuid>
+    target: !uuid <port-uuid>
+```
+
+- Ports are never created for you. They are the interface that replicas (REC/RPL) reuse, so propose them to the engineer first. One port can carry several connections. Existing ones are listed by `browse_model` as "Function Port", "Component Port" and "Physical Port", and a name search also matches the owner.
+- Both ends must be the same kind of port, in the same layer, on two different elements.
+- A functional exchange runs from an output port to an input port, never between a function and one that contains it.
+- A component exchange must not start at an IN port or end at an OUT port. Between a component and one inside it, the server creates a **delegation**, and both ports must face the same way.
+- A physical link at PA joins nodes.
+- The owner is the lowest common ancestor. `owner: !uuid <uuid>` files it higher.
+- A component used in several places (more than one Part) is refused: draw that one in Capella.
+
+Every connection is read back before saving, and any refusal leaves the model unchanged. OA entity communication means are still drawn in Capella.
+
+#### Deploying a PA behavior onto a node
+
+```yaml
+- deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
+```
+
+Both must already exist. A behavior that is already deployed is moved in Capella, not here.
 
 #### Data-modeling elements (Data Package, Class, Association, Exchange Item, Exchange Item Element, Data Type)
 
@@ -234,7 +279,7 @@ Call `cleanup_session` when the model-editing task is genuinely finished — e.g
 | [b1699e70] | Author identity on patch commits | **Resolved** — `apply_model_patch` now takes real `author_name`/`author_email` params; the `[Author Name]`-in-commit-message workaround is obsolete |
 | [ISSUE-012] | PA NODE component creation produced `Part` objects, corrupting model file | **Resolved** — `_type: PhysicalComponent` now auto-injected on `owned_components` children |
 | [OBS-0002] | Every OA interaction had to be wired by hand in Capella, then renamed by patch | **Resolved** — the `exchange:` form creates interactions between operational activities and computes the owning activity; source/target/owner are read back after apply |
-| [note-0017] | Exchange and link creation produced dangling references nothing caught | **Narrowed** — still refused for `component_exchanges`/`physical_links` and for `exchanges` under a non-activity parent, all of which need ports this tool doesn't create |
+| [note-0017] | Exchange and link creation produced dangling references nothing caught | **Resolved** — every connection must join two existing ports and is read back before saving. OA entity communication means are still drawn in Capella |
 
 <!-- END SERVICE CONTENT -->
 

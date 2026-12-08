@@ -424,19 +424,8 @@ mcp = FastMCP(
         "back-references it onto the parent's applied_property_value_groups in the same patch "
         "-- no separate follow-up patch is needed for Capella to treat the group as applied. "
         "Explicit _type values are always respected; auto-injection only fills in when absent. "
-        "One documented gap at PA: child PhysicalFunctions cannot be created under a "
-        "PhysicalFunction by any patch shape or _type value — capellambse 0.8.1 binds "
-        "PhysicalFunction.functions to PhysicalComponent (ownedPhysicalComponents) and defines no "
-        "owned-child-function attribute on PhysicalFunction, so the type hint can never resolve. "
-        "This is an upstream metamodel defect, not a patch error, and the server now says so "
-        "rather than letting capellambse's bare 'Invalid type hint: PhysicalFunction' through. "
-        "Create such functions under the LA Root Logical Function (the identical patch shape works "
-        "there) and realize them onto PA, or model them in the Capella desktop editor. Targeting "
-        "the containing PhysicalFunctionPkg does succeed but makes siblings of the root physical "
-        "function, not children — a different structure, so choose it deliberately if at all. "
         "OA INTERACTIONS between operational activities CAN be created, with the exchange: "
-        "entry form -- so one patch can propose activities AND the interactions between them, "
-        "instead of the human wiring each one by hand and you renaming it afterwards. Give "
+        "entry form, instead of the human wiring each one by hand. Give "
         "name, source and target (both operational activities) and the server works out the "
         "owning activity itself: Capella files an interaction under the LOWEST COMMON ANCESTOR "
         "of its endpoints, not under either endpoint, so you do not need to know the activity "
@@ -450,16 +439,23 @@ mcp = FastMCP(
         "Optional: owner: !uuid <activity> to file it higher than the computed ancestor, and "
         "promise_id: to reference it later in the same patch. description is an HTML field; "
         "plain text is escaped for you. Endpoints must be !uuid -- an untagged value is "
-        "refused rather than written as an unvalidated reference, and an activity created in "
-        "the SAME patch (!promise) is not supported yet: create the activities in one patch, "
-        "wire them in the next. "
-        "Everything else here is still rejected with a clear error rather than silently "
-        "producing invalid XML, and must be drawn in the Capella desktop editor: extend: "
-        "component_exchanges: and extend: physical_links: always, and extend: exchanges: "
-        "whose parent is not an OperationalActivity -- that covers SA/LA/PA function-to-"
-        "function exchanges and OA entity CommunicationMeans, which all connect ports this "
-        "tool does not create or validate. Renaming/retagging *existing* exchanges and links "
-        "via set: name: works fine throughout. "
+        "refused rather than written as an unvalidated reference, and an end created in the "
+        "SAME patch (!promise) is not supported: create first, connect in the next patch. "
+        "AT SA, LA AND PA a connection joins two PORTS. Work in three patches, each using the "
+        "uuids the last one returned under 'created' (one for every promise_id you give): "
+        "(1) the functions or components; (2) their ports -- extend: outputs:/inputs: on a "
+        "function, ports: with orientation: IN, OUT or INOUT on a component, physical_ports: on "
+        "a node; (3) exchange: entries between ports, in the same form as above. The ports "
+        "decide what is created: a functional exchange, a component exchange or a physical "
+        "link. Between a component and one inside it the result is a delegation, and both ports "
+        "face the same way. Ports are the interface that replicas reuse, so tell the human which "
+        "ports you plan before creating them, and reuse an existing port where the source shows "
+        "one interface; one port can carry several connections. browse_model lists 'Function "
+        "Port', 'Component Port' and 'Physical Port', and a name search also matches the port's "
+        "owner. To put a PA behavior on a node, add "
+        "- deploy: {behavior: !uuid <uuid>, node: !uuid <uuid>}. "
+        "OA entity CommunicationMeans are still drawn in Capella, and so are diagrams. Renaming "
+        "existing exchanges and links via set: name: works throughout. "
         "Data-modeling elements -- Data Package, Class, Association, Exchange Item, Exchange "
         "Item Element, Data Type -- are browsable via browse_model/search_model_objects under "
         "any phase (searched model-wide, since they live under a DataPkg, not one architecture "
@@ -1143,13 +1139,13 @@ def apply_model_patch(
     same patch. See this server's own `instructions` (returned at connection
     time) for the full `_type` auto-injection rules (function/activity,
     component, property-value), the PA-phase `owned_components:` requirement,
-    the automatic property-value-group back-reference, and which `extend:`
-    targets are rejected (component_exchanges/physical_links always, and
-    exchanges unless its parent is an OperationalActivity).
+    the automatic property-value-group back-reference, and how
+    connections are checked.
 
-    Scope convention: limit creation to structure (components/entities),
-    functions, activities, and OA interactions between activities via the
-    `exchange:` form. Call push_model_changes afterward to sync to GitHub.
+    The result's `created` gives the uuid behind every `promise_id` you wrote.
+    The next patch needs those uuids: at SA, LA and PA, create the elements,
+    then their ports, then the connections, in three patches.
+    Call push_model_changes afterward to sync to GitHub.
 
     patch_yaml examples (YAML string):
 
@@ -1182,6 +1178,22 @@ def apply_model_patch(
             description: The charger's current state, each second
             source: !uuid <source-activity-uuid>
             target: !uuid <target-activity-uuid>
+
+        # Add ports (second patch), then connect them (third patch). The same
+        # exchange: form makes a functional exchange, component exchange or
+        # physical link, depending on the ports:
+        - parent: !uuid <function-uuid>
+          extend:
+            outputs: [{name: Exhaust Temperature, promise_id: t_out}]
+        - parent: !uuid <component-uuid>
+          extend:
+            ports: [{name: CAN, orientation: INOUT, promise_id: can}]
+        - parent: !uuid <node-uuid>
+          extend:
+            physical_ports: [{name: Harness J1, promise_id: j1}]
+
+        # Put a PA behavior on a node:
+        - deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
 
         # Set Progress Status and/or Review on many elements at once. Choose
         # them with select:, elements: or both. A property left out is not

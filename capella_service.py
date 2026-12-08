@@ -33,9 +33,11 @@ import yaml
 import capellambse
 from capellambse import decl
 from capellambse import model as capellambse_model
+from capellambse.metamodel import pa as capellambse_pa
 from capellambse.loader.core import VALID_EXTS, CorruptModelError
 from capella_tools.capellambse_yaml_manager import CapellaYAMLHandler
 
+import connections
 import element_extras as extras
 
 # ---------------------------------------------------------------------------
@@ -387,6 +389,26 @@ def _packages_for(phase: str, *class_names: str):
 
     return getter
 
+
+def _in_phase(phase: str, class_name: str):
+    """Every `class_name` in one layer. The class name alone does not tell:
+    a PhysicalLink also occurs at SA and LA."""
+    return lambda m: [o for o in m.search(class_name) if package_phase(o) == phase]
+
+
+def _function_ports(m, phase: str) -> list:
+    return [p for f in getattr(m, phase.lower()).all_functions for p in (*f.outputs, *f.inputs)]
+
+
+def _ports(phase: str) -> dict:
+    """The port browse types of one layer."""
+    return {
+        "Function Port":  lambda m: _function_ports(m, phase),
+        "Component Port": _in_phase(phase, "ComponentPort"),
+        "Physical Port":  _in_phase(phase, "PhysicalPort"),
+    }
+
+
 PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
     "OA": {
         "Requirement":      _all_requirements,
@@ -395,6 +417,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Activity":         lambda m: m.oa.all_activities,
         "Capability":       lambda m: m.oa.all_capabilities,
         "Entity Exchange":  lambda m: m.oa.all_entity_exchanges,
+        "Activity Exchange": _in_phase("OA", "FunctionalExchange"),
         "Process":          lambda m: m.oa.all_processes,
         "Diagram":          _diagrams_for("OA"),
         "Data Package":               _packages_for("OA", "DataPkg"),
@@ -419,6 +442,9 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Function":          lambda m: m.sa.all_functions,
         "Mission":           lambda m: m.sa.all_missions,
         "Functional Chain":  lambda m: m.sa.all_functional_chains,
+        "Component Exchange": _in_phase("SA", "ComponentExchange"),
+        "Physical Link":     _in_phase("SA", "PhysicalLink"),
+        **_ports("SA"),
         "Diagram":           _diagrams_for("SA"),
         "Data Package":               _packages_for("SA", "DataPkg"),
         "Component Package":          _packages_for("SA", "SystemComponentPkg", "ConfigurationItemPkg"),
@@ -442,7 +468,9 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Function Exchange":  lambda m: m.la.all_function_exchanges,
         "Functional Chain":   lambda m: m.la.all_functional_chains,
         "Interface":          lambda m: m.la.all_interfaces,
-        "Component Exchange": lambda m: list(m.la.component_exchanges) + list(m.la.actor_exchanges),
+        "Component Exchange": _in_phase("LA", "ComponentExchange"),
+        "Physical Link":      _in_phase("LA", "PhysicalLink"),
+        **_ports("LA"),
         "Diagram":            _diagrams_for("LA"),
         "Data Package":               _packages_for("LA", "DataPkg"),
         "Component Package":          _packages_for("LA", "LogicalComponentPkg", "ConfigurationItemPkg"),
@@ -468,6 +496,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Physical Exchange":  lambda m: m.pa.all_physical_exchanges,
         "Physical Link":      lambda m: m.pa.all_physical_links,
         "Physical Path":      lambda m: m.pa.all_physical_paths,
+        **_ports("PA"),
         "Diagram":            _diagrams_for("PA"),
         "Data Package":               _packages_for("PA", "DataPkg"),
         "Component Package":          _packages_for("PA", "PhysicalComponentPkg", "ConfigurationItemPkg"),
@@ -516,10 +545,16 @@ def search_by_name(model, phase: str, obj_type: str, name_query: str,
             value = getattr(obj, attr, None)
             if value is not None and q in str(value).lower():
                 return True
-        return False
+        # A port is usually called "CP 2", so people look for its owner.
+        return _is_port(obj) and q in _parent_name(obj).lower()
 
-    return [_object_info(obj, include_teamcenter, base)
+    rows = [_object_info(obj, include_teamcenter, base)
             for obj in getter(model) if matches(obj)]
+    if obj_type.endswith(' Port'):
+        counts = connections.counts(model)
+        for row in rows:
+            row['connections'] = counts[row['uuid']]
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +594,9 @@ def _layer_from_type(type_name: str) -> str:
 def _parent_name(obj) -> str:
     try:
         parent = obj.parent if hasattr(obj, 'parent') else obj.owner
-        return getattr(parent, 'name', str(parent)) or '—'
+        # str(parent) renders the whole element, which takes half a second on a
+        # large model, so it is only for a parent that has no name at all.
+        return (parent.name if hasattr(parent, 'name') else str(parent)) or '—'
     except Exception:
         return '—'
 
@@ -683,6 +720,10 @@ def _object_info(obj, include_teamcenter: bool = False, tc_base: str = '') -> di
     # modeller picked, which is why _model_wide exists) rather than a free win.
     elif _is_package(obj) and info['layer'] == '—':
         info['layer'] = package_phase(obj) or '—'
+    if type_name in connections.CONNECTS or type_name in connections.CONNECTS.values():
+        info['layer'] = package_phase(obj) or info['layer']
+    if type_name in connections.CONNECTS and connections.direction(obj):
+        info['direction'] = connections.direction(obj)
     managed = extras.management(obj)
     if managed:
         info['management'] = managed
@@ -1417,47 +1458,55 @@ def _is_function_object(obj) -> bool:
     return name.endswith('Function') or name.endswith('Activity')
 
 
-def _reject_pa_child_functions(model, parent_uuid: str) -> None:
-    """Refuse child-PhysicalFunction creation with a real explanation.
+def _pa_child_function_attr() -> str | None:
+    """The attribute of PhysicalFunction that holds its child functions.
 
-    capellambse 0.8.1 binds PhysicalFunction.functions to *PhysicalComponent*
-    (role_tag ownedPhysicalComponents) and exposes no owned-child-function
-    attribute on PhysicalFunction at all -- verified directly against the
-    installed metamodel. LogicalFunction.functions is bound correctly
-    (LogicalFunction / ownedFunctions), which is why the same patch shape works
-    at LA and fails at PA.
-
-    So `_type: PhysicalFunction` is rejected by decl not because our injection
-    is wrong but because PhysicalFunction genuinely isn't a candidate class for
-    that attribute. Left alone, the caller sees only capellambse's bare
-    "Invalid type hint: PhysicalFunction" and has no way to tell an upstream
-    metamodel defect from a mistake in their own patch -- which is exactly what
-    happened in After_Treatment_System_Notebook/Fabric_MCP_Issues OBS-0001,
-    where four separate patch shapes were tried before the LA workaround was
-    found by accident.
+    capellambse 0.8.1 binds PhysicalFunction.functions to PhysicalComponent by
+    mistake and has no other attribute for them (Fabric_MCP_Issues/OBS-0001).
+    A correct one is added beside it rather than over it, because fabrics
+    read `functions` and would change. None on a capellambse too old for this.
     """
-    obj = None
-    try:
-        obj = model.by_uuid(parent_uuid)
-    except Exception:
+    containment = getattr(capellambse_model, 'Containment', None)
+    namespace = getattr(capellambse_pa, 'NS', None)
+    physical = capellambse_pa.PhysicalFunction
+    if containment is None or namespace is None:
+        return None
+    for name in dir(physical):
+        found = getattr(physical, name, None)
+        if isinstance(found, containment) and found.role_tag == 'ownedFunctions':
+            return name
+    added = containment('ownedFunctions', (namespace, 'PhysicalFunction'))
+    added.__set_name__(physical, 'owned_functions')
+    physical.owned_functions = added
+    return 'owned_functions'
+
+
+_PA_CHILD_FUNCTIONS = _pa_child_function_attr()
+
+
+def _use_pa_child_functions(children: dict) -> None:
+    """Move `functions:` to the attribute that works, at every depth."""
+    if 'functions' not in children and 'owned_functions' not in children:
         return
-    if not _is_function_object(obj):
-        return
-    raise ValueError(
-        "apply_model_patch cannot create child PhysicalFunctions under a "
-        f"PhysicalFunction ('{getattr(obj, 'name', parent_uuid)}'). This is an "
-        "upstream limitation, not a problem with your patch: capellambse 0.8.1 "
-        "binds PhysicalFunction.functions to PhysicalComponent "
-        "(ownedPhysicalComponents) and defines no owned-child-function "
-        "attribute on PhysicalFunction, so no _type value can satisfy it. "
-        "Two options that do work: (a) create the functions under the LA layer's "
-        "Root Logical Function, where the same patch shape is reliable, and "
-        "realize them onto PA; or (b) create them in the Capella desktop editor. "
-        "Note that targeting the containing PhysicalFunctionPkg instead does "
-        "succeed, but produces SIBLINGS of the root physical function rather "
-        "than children -- a different model structure, so it is not done "
-        "automatically here (cousin_back_log/note-0086, OBS-0001)."
-    )
+    if _PA_CHILD_FUNCTIONS is None:
+        raise ValueError(
+            "This server's capellambse cannot create child functions under a "
+            "PhysicalFunction. Create them in Capella.")
+    found = [c for key in ('functions', 'owned_functions') for c in children.pop(key, None) or []]
+    children[_PA_CHILD_FUNCTIONS] = found
+    for child in found:
+        if isinstance(child, dict):
+            child['_type'] = 'PhysicalFunction'
+            _use_pa_child_functions(child)
+
+
+def _components_in_functions(model) -> int:
+    """How many components sit inside a function, which is never valid. A
+    patch shape that still reaches the broken attribute above adds one."""
+    xsi = '{http://www.w3.org/2001/XMLSchema-instance}type'
+    return sum((e.getparent().get(xsi) or '').endswith(':PhysicalFunction')
+               for tree in model._loader.trees.values()
+               for e in tree.root.iter('ownedPhysicalComponents'))
 
 
 def _enforce_function_types(model, patch_data: list) -> None:
@@ -1475,22 +1524,20 @@ def _enforce_function_types(model, patch_data: list) -> None:
         extend = item.get('extend', {})
         if not isinstance(extend, dict):
             continue
-        has_function_children = any(
-            isinstance(child, dict)
-            for attr in _FUNCTION_ATTRS
-            for child in extend.get(attr, [])
-        )
-        if phase == 'PA' and has_function_children:
-            _reject_pa_child_functions(model, parent_ref.value)
+        if phase == 'PA' and type(model.by_uuid(parent_ref.value)).__name__ == 'PhysicalFunction':
+            _use_pa_child_functions(extend)
         for attr in _FUNCTION_ATTRS:
             for child in extend.get(attr, []):
                 if isinstance(child, dict):
                     child['_type'] = correct_type  # inject if absent, correct if wrong
+                    if phase == 'PA':
+                        _use_pa_child_functions(child)
 
 
-# --- OBS-0002: declarative OA interaction creation --------------------------
+# --- OBS-0002: declarative exchange creation --------------------------------
 
-# The one class that may own a FunctionalExchange created by this tool.
+# The one class that may own an exchange with no ports. Everything else
+# connects two ports, and connections.plan() decides whether it may.
 # Deliberately a CLASS check and not `_resolve_phase_for_uuid(...) == 'OA'`:
 # OA is not uniformly port-free. Operational *entities* exchange through
 # CommunicationMean, whose role_tag is ownedComponentExchanges and whose
@@ -1525,7 +1572,8 @@ def _description_for_html(text: str) -> str:
 
 
 def _resolve_exchange_endpoint(model, ref, label: str, name: str):
-    """Resolve one endpoint of an `exchange:` entry, or raise saying why not.
+    """Resolve one end of a connection, or raise saying why not. Whether the
+    two ends may be connected is decided later, when both are known.
 
     Deliberately NOT routed through _resolve_phase_for_uuid: that swallows
     every exception and returns the '-' sentinel, so "this uuid is not in the
@@ -1535,9 +1583,9 @@ def _resolve_exchange_endpoint(model, ref, label: str, name: str):
     if isinstance(ref, _PromiseRef):
         raise ValueError(
             f"exchange: '{name}' gives {label} as !promise {ref.value} -- wiring an "
-            "activity created in the SAME patch is not supported yet. Create the "
-            "activities in one patch, then wire them in the next, where their real "
-            "uuids are known."
+            "activity or port created in the SAME patch is not supported yet. Create "
+            "them in one patch, then wire them in the next, using the uuids the first "
+            "one returns under 'created'."
         )
     if not isinstance(ref, _UUIDRef):
         if ref is None:
@@ -1556,23 +1604,26 @@ def _resolve_exchange_endpoint(model, ref, label: str, name: str):
     except Exception:
         raise ValueError(
             f"exchange: '{name}' {label} uuid {ref.value} is not in this model. Nothing "
-            "was changed. Find the activity with search_model_objects or browse_model "
-            "(phase OA, object_type 'Operational Activity') and use the uuid it reports. "
+            "was changed. Find it with search_model_objects or browse_model (object_type "
+            "'Activity' at OA, or 'Function Port', 'Component Port' and 'Physical Port' at "
+            "SA, LA and PA) and use the uuid it reports. "
             "A uuid from an earlier session goes stale if the model moved on -- "
             "pull_model_changes first if that is likely."
         ) from None
+    return obj
+
+
+def _require_activity(obj, label: str, name: str) -> None:
+    """An interaction with an activity at one end needs one at the other."""
     actual = type(obj).__name__
     if actual != _EXCHANGE_OWNER_CLASS:
         raise ValueError(
-            f"exchange: '{name}' {label} uuid {ref.value} is a {actual} "
-            f"({getattr(obj, 'name', '?')!r}), not an {_EXCHANGE_OWNER_CLASS}. This tool "
-            "creates OA interactions only between operational activities, because "
-            "OperationalActivity.exchanges connects activities directly with no ports. "
-            "Entity-level communication (CommunicationMean) and SA/LA/PA functional "
-            "exchanges run through ports this tool does not create or validate -- draw "
-            "those in the Capella desktop editor (note-0017)."
+            f"exchange: '{name}' {label} uuid {obj.uuid} is a {actual} "
+            f"({getattr(obj, 'name', '?')!r}), not an {_EXCHANGE_OWNER_CLASS}. An OA "
+            "interaction connects two operational activities directly, with no ports. "
+            "Entity-level communication (CommunicationMean) is not created here: draw it "
+            "in the Capella desktop editor (note-0017)."
         )
-    return obj
 
 
 def _activity_ancestry(obj) -> list[str]:
@@ -1627,9 +1678,40 @@ def _lca_for_exchange(model, source, target, name: str) -> str:
     )
 
 
-def _expand_oa_exchanges(model, patch_data: list) -> list[dict]:
+def _expand_port_exchange(model, item: dict, spec: dict, source, target) -> dict:
+    """Rewrite one `exchange:` between two ports, and return its read-back check."""
+    name = spec['name']
+    owner = None
+    if spec.get('owner') is not None:
+        owner = _resolve_exchange_endpoint(model, spec['owner'], 'owner', name)
+    planned = connections.plan(model, source, target, name, owner)
+    promise_id = spec.get('promise_id') or f"_xch_{uuid.uuid4().hex}"
+    ends = [_UUIDRef(source.uuid), _UUIDRef(target.uuid)]
+    child: dict = {'_type': planned['class'], 'name': name, 'promise_id': promise_id}
+    if planned['class'] == 'PhysicalLink':
+        child['ends'] = ends
+    else:
+        child['source'], child['target'] = ends
+    if planned['kind']:
+        child['kind'] = planned['kind']
+    if spec.get('description') is not None:
+        child['description'] = _description_for_html(str(spec['description']))
+    if spec.get('summary') is not None:
+        child['summary'] = spec['summary']
+    item.clear()
+    item['parent'] = _UUIDRef(planned['owner'].uuid)
+    item['extend'] = {planned['attribute']: [child]}
+    return {'promise_id': promise_id, 'name': name, 'class': planned['class'],
+            'kind': planned['kind'], 'source': source.uuid, 'target': target.uuid,
+            'owner': planned['owner'].uuid}
+
+
+def _expand_exchanges(model, patch_data: list) -> list[dict]:
     """Rewrite each `exchange:` entry into the canonical parent/extend form,
-    computing the owning activity so the author never has to name it (OBS-0002).
+    computing the owner so the author never has to name it (OBS-0002).
+
+    Two ports are connected by whatever their kind calls for; see
+    connections.plan. What follows is about activities, which have no ports.
 
     An interaction is owned by the activity ABOVE the two it connects, not by
     either endpoint -- so writing the canonical form makes the author know the
@@ -1671,6 +1753,11 @@ def _expand_oa_exchanges(model, patch_data: list) -> list[dict]:
             )
         source = _resolve_exchange_endpoint(model, spec.get('source'), 'source', name)
         target = _resolve_exchange_endpoint(model, spec.get('target'), 'target', name)
+        if _EXCHANGE_OWNER_CLASS not in (type(source).__name__, type(target).__name__):
+            checks.append(_expand_port_exchange(model, item, spec, source, target))
+            continue
+        _require_activity(source, 'source', name)
+        _require_activity(target, 'target', name)
         if source.uuid == target.uuid:
             raise ValueError(
                 f"exchange: '{name}' has the same activity "
@@ -1681,6 +1768,7 @@ def _expand_oa_exchanges(model, patch_data: list) -> list[dict]:
 
         if spec.get('owner') is not None:
             owner_obj = _resolve_exchange_endpoint(model, spec['owner'], 'owner', name)
+            _require_activity(owner_obj, 'owner', name)
             shared = set(_activity_ancestry(source)) & set(_activity_ancestry(target))
             if owner_obj.uuid not in shared:
                 raise ValueError(
@@ -1723,112 +1811,192 @@ def _expand_oa_exchanges(model, patch_data: list) -> list[dict]:
     return checks
 
 
-# component_exchanges and physical_links are refused in every phase; exchanges
-# is refused unless its parent is an OperationalActivity (OBS-0002).
-_ALWAYS_UNSUPPORTED_EXTEND_ATTRS = frozenset({
-    'component_exchanges', 'physical_links',
-})
+def _refuse_hidden_connections(node, top: bool = False) -> None:
+    """Refuse a connection created anywhere but a patch entry's own extend:.
+
+    Nested inside a new element, or under sync:, its ends cannot be checked:
+    an exchange with no ends at all used to be accepted that way.
+    """
+    if isinstance(node, list):
+        for value in node:
+            _refuse_hidden_connections(value)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key in connections.ATTRIBUTES and not top:
+                raise ValueError(
+                    f"{key}: is nested inside another element or used outside extend:, so its "
+                    "ends cannot be checked. Create the elements and their ports first, then "
+                    "connect them with the exchange: form in a later patch (note-0017).")
+            _refuse_hidden_connections(value)
 
 
 def _reject_unsupported_exchange_creation(model, patch_data: list) -> None:
-    """Refuse exchange/link creation via extend: wherever it needs ports
-    this tool does not create (note-0017), with one carve-out for OA
-    activity interactions (OBS-0002).
+    """Check every connection a patch creates (note-0017, OBS-0002).
 
-    ComponentExchange and PhysicalLink connect ports -- InputPin/OutputPin
-    (FunctionInputPort/FunctionOutputPort on older capellambse) and
-    PhysicalPort -- not the functions/components a patch references
-    directly. The generic decl engine sets source/target as raw IDREF
-    associations with no check that the referenced UUID is even a port: it
-    will happily wire a target at a Component's own UUID, producing a
-    dangling reference that verify_model won't catch (the patch reports
-    "ok" while the model is invalid). The Capella desktop editor creates
-    the backing ports as part of drawing the connection, and a wrongly
-    auto-created exchange is more work to find and remove than the
-    connection was to draw. So those two stay refused in every phase.
+    capellambse accepts almost anything as an exchange's source and target,
+    and verify_model does not notice, so an unchecked patch reports "ok" while
+    the model is wrong. The exchange: form has been expanded by now, so it and
+    a hand-written entry pass the same checks here.
 
-    `exchanges` is different, and only at OA. OperationalActivity has NO
-    pin or port containment at all -- measured on capellambse 0.8.1, where
-    its only relevant Containment is `exchanges` (role_tag
-    ownedFunctionalExchanges), while SystemFunction/LogicalFunction/
-    PhysicalFunction each additionally carry inputs/outputs holding
-    InputPin/OutputPin. Confirmed against a real model: every OA exchange
-    there has an OperationalActivity as both source and target. There are
-    no ports to create, so the reason above does not apply and the patch
-    can be honest. It is gated on the parent's CLASS rather than on the OA
-    phase because OA is not uniformly port-free: operational entities
-    exchange through CommunicationMean, which is an ownedComponentExchanges
-    role between Entity.ports, and a phase check would wave those through.
+    Activities connect directly. Everything else connects two ports. The test
+    is the parent's CLASS, not the OA phase: operational entities do have
+    ports, and their CommunicationMeans stay refused.
 
-    What survives even at OA is that source/target are unconstrained, so
-    the shorthand validates both endpoints before apply and apply_patch
-    reads them back afterwards. A hand-written canonical entry gets the
-    same endpoint check here, so writing the long form is not a way round
-    it.
-
-    Renaming/retagging *existing* exchanges/links via set: name: is
-    unaffected -- that pattern doesn't touch these keys under extend:.
+    Renaming an existing exchange with set: name: never reaches this.
     """
     for item in patch_data:
         if not isinstance(item, dict):
             continue
+        for key, value in item.items():
+            _refuse_hidden_connections(value, top=key == 'extend')
         extend = item.get('extend', {})
         if not isinstance(extend, dict):
             continue
-        hit = _ALWAYS_UNSUPPORTED_EXTEND_ATTRS & extend.keys()
-        if hit:
-            raise ValueError(
-                "apply_model_patch cannot create new "
-                f"{'/'.join(sorted(hit))} via extend: -- ComponentExchange/"
-                "PhysicalLink creation requires backing ports that this tool "
-                "doesn't create or validate (note-0017). Create these directly "
-                "in the Capella desktop editor; renaming/retagging *existing* "
-                "exchanges/links via set: name: remains reliable."
-            )
-        if 'exchanges' not in extend:
-            continue
+        for attribute in sorted(connections.ATTRIBUTES & extend.keys()):
+            _check_connections(model, item.get('parent'), attribute, extend[attribute])
 
-        parent_ref = item.get('parent')
-        if not isinstance(parent_ref, _UUIDRef):
-            raise ValueError(
-                "apply_model_patch cannot create exchanges under a parent given as "
-                f"{'!promise' if isinstance(parent_ref, _PromiseRef) else 'that value'}"
-                " -- the owning activity has to exist already so its class can be "
-                "checked. Create the activities in one patch, then wire them in the "
-                "next (OBS-0002)."
-            )
-        try:
-            parent_obj = model.by_uuid(parent_ref.value)
-        except Exception:
-            raise ValueError(
-                f"apply_model_patch cannot create exchanges under parent uuid "
-                f"{parent_ref.value} -- it is not in this model. Nothing was changed."
-            ) from None
-        parent_class = type(parent_obj).__name__
-        if parent_class != _EXCHANGE_OWNER_CLASS:
-            raise ValueError(
-                f"apply_model_patch cannot create exchanges under a {parent_class} "
-                f"({getattr(parent_obj, 'name', '?')!r}) -- only an "
-                f"{_EXCHANGE_OWNER_CLASS} owns an exchange this tool can create "
-                "safely, because OA activities connect directly with no ports. A "
-                "SA/LA/PA functional exchange and an OA entity CommunicationMean "
-                "both run through ports this tool doesn't create or validate "
-                "(note-0017); draw those in the Capella desktop editor."
-            )
-        for child in extend.get('exchanges', []):
+
+def _check_connections(model, parent_ref, attribute: str, children) -> None:
+    if not isinstance(parent_ref, _UUIDRef):
+        raise ValueError(
+            f"apply_model_patch cannot create {attribute} under a parent given as "
+            f"{'!promise' if isinstance(parent_ref, _PromiseRef) else 'that value'}"
+            " -- the owner has to exist already so it can be checked. Create the "
+            "elements in one patch, then wire them in the next (OBS-0002)."
+        )
+    try:
+        parent_obj = model.by_uuid(parent_ref.value)
+    except Exception:
+        raise ValueError(
+            f"apply_model_patch cannot create {attribute} under parent uuid "
+            f"{parent_ref.value} -- it is not in this model. Nothing was changed."
+        ) from None
+    parent_class = type(parent_obj).__name__
+    for child in children if isinstance(children, list) else [children]:
+        if not isinstance(child, dict):
+            raise ValueError(f"{attribute}: takes new connections only.")
+        name = child.get('name')
+        if not name:
+            raise ValueError(f"A new entry in {attribute}: has no name:.")
+        ends = ((child.get('ends') or [None, None]) if attribute == 'physical_links'
+                else [child.get('source'), child.get('target')])
+        if not isinstance(ends, list) or len(ends) != 2:
+            raise ValueError(f"'{name}' needs ends: [!uuid <port>, !uuid <port>]. The "
+                             "exchange: form writes this for you.")
+        for label, ref in zip(('source', 'target'), ends):
+            if not isinstance(ref, _UUIDRef):
+                raise ValueError(
+                    f"{attribute}: '{name}' under {getattr(parent_obj, 'name', '?')!r} has no valid "
+                    f"{label}: -- it must be !uuid <uuid>. An untagged or missing one "
+                    "becomes a dangling reference nothing downstream catches (note-0017). "
+                    "The exchange: shorthand resolves and checks both ends for you."
+                )
+        source, target = (_resolve_exchange_endpoint(model, ref, label, name)
+                          for label, ref in zip(('source', 'target'), ends))
+        if parent_class == _EXCHANGE_OWNER_CLASS and attribute == 'exchanges':
+            _require_activity(source, 'source', name)
+            _require_activity(target, 'target', name)
+            continue
+        planned = connections.plan(model, source, target, name, parent_obj)
+        if (planned['attribute'] != attribute
+                or child.get('_type', planned['class']) != planned['class']):
+            raise ValueError(f"'{name}' is a {planned['class']}, which a {parent_class} holds in "
+                             f"{planned['attribute']}:, not {attribute}:.")
+        if planned['kind'] and child.setdefault('kind', planned['kind']) != planned['kind']:
+            raise ValueError(f"'{name}' must have kind {planned['kind']} between these ports. "
+                             "Leave kind: out to have it set.")
+
+
+_PORT_ATTRS = frozenset({'outputs', 'inputs', 'ports', 'physical_ports'})
+
+
+def _check_port_children(owner_name, nature: str | None, children: dict) -> None:
+    """Check the new ports among `children`, at any depth. `nature` is their
+    owner's, and None at SA and LA, where components have none."""
+    for attribute, entries in children.items():
+        for child in entries if isinstance(entries, list) else []:
             if not isinstance(child, dict):
                 continue
-            for label in ('source', 'target'):
-                if not isinstance(child.get(label), _UUIDRef):
-                    raise ValueError(
-                        f"An exchange being created under "
-                        f"{getattr(parent_obj, 'name', '?')!r} has no valid {label}: "
-                        "-- it must be !uuid <activity-uuid>. capellambse does not "
-                        "constrain an exchange's endpoints, so an untagged or missing "
-                        "one becomes a dangling reference nothing downstream catches "
-                        "(note-0017). The exchange: shorthand resolves and class-checks "
-                        "both endpoints for you."
-                    )
+            kind = child.get('_type')
+            if attribute in _PORT_ATTRS or kind in connections.CONNECTS:
+                where = f"New port '{child.get('name') or ''}' on {owner_name!r}"
+                if not child.get('name'):
+                    raise ValueError(f"{where} has no name:. Name it after its interface.")
+                if attribute == 'physical_ports' or kind == 'PhysicalPort':
+                    if nature not in (None, 'NODE'):
+                        raise ValueError(f"{where}: physical ports belong on nodes "
+                                         f"(nature: NODE). This component is {nature}.")
+                elif attribute == 'ports' or kind == 'ComponentPort':
+                    if (child.setdefault('kind', 'FLOW') == 'FLOW'
+                            and child.get('orientation') not in ('IN', 'OUT', 'INOUT')):
+                        raise ValueError(f"{where} needs orientation: IN, OUT or INOUT.")
+            _check_port_children(
+                child.get('name'),
+                None if nature is None else str(child.get('nature') or 'UNSET'), child)
+
+
+def _check_new_ports(model, patch_data: list) -> None:
+    """Check the ports a patch creates. Their owner may be new as well."""
+    promised: dict[str, dict] = {}
+
+    def index(node) -> None:
+        if isinstance(node, dict):
+            if node.get('promise_id'):
+                promised[str(node['promise_id'])] = node
+            node = list(node.values())
+        if isinstance(node, list):
+            for value in node:
+                index(value)
+
+    index(patch_data)
+    for item in patch_data:
+        if not isinstance(item, dict) or not isinstance(item.get('extend'), dict):
+            continue
+        ref, name, nature = item.get('parent'), 'its parent', None
+        if isinstance(ref, _UUIDRef):
+            try:
+                parent = model.by_uuid(ref.value)
+            except Exception:
+                continue  # decl.apply reports this one
+            name = getattr(parent, 'name', name)
+            if type(parent).__name__ in ('PhysicalComponent', 'PhysicalComponentPkg'):
+                nature = getattr(getattr(parent, 'nature', None), 'name', None) or 'UNSET'
+        elif isinstance(ref, _PromiseRef) and ref.value in promised:
+            name = promised[ref.value].get('name')
+            nature = promised[ref.value].get('nature')
+        changes = item.get('set')
+        if nature and isinstance(changes, dict) and changes.get('nature'):
+            nature = str(changes['nature'])
+        _check_port_children(name, nature, item['extend'])
+
+
+def _take_deploy_entries(model, patch_data: list) -> list[tuple]:
+    """Remove the `deploy:` entries and return the Parts to link. capellambse
+    cannot create a deployment from a patch, so these are applied directly."""
+    deployments: list[tuple] = []
+    remaining: list = []
+    for position, item in enumerate(patch_data, start=1):
+        if not isinstance(item, dict) or 'deploy' not in item:
+            remaining.append(item)
+            continue
+        where = f"Patch entry #{position} (deploy)"
+        spec = item['deploy']
+        if len(item) != 1 or not isinstance(spec, dict) or set(spec) != {'behavior', 'node'}:
+            raise ValueError(f"{where}: must stand alone and takes behavior: and node:.")
+        found = []
+        for label in ('behavior', 'node'):
+            if not isinstance(spec[label], _UUIDRef):
+                raise ValueError(f"{where}: {label} must be !uuid <component> and already exist.")
+            try:
+                found.append(model.by_uuid(spec[label].value))
+            except Exception:
+                raise ValueError(f"{where}: no element has uuid {spec[label].value}.") from None
+        pair = connections.check_deployment(model, *found, where)
+        if any(pair[0].uuid == earlier[0].uuid for earlier in deployments):
+            raise ValueError(f"{where}: this patch already deploys {found[0].name!r}.")
+        deployments.append(pair)
+    patch_data[:] = remaining
+    return deployments
 
 
 def _normalize_pa_component_key(model, patch_data: list) -> None:
@@ -1999,7 +2167,7 @@ def _default_cardinality_promises(patch_data: list) -> list[str]:
 
 
 def _verify_created_exchanges(promises, checks: list[dict]) -> None:
-    """Read each created OA interaction back and raise if it isn't what was asked.
+    """Read each created exchange or link back and raise if it isn't what was asked.
 
     This has to happen here rather than in verify_model, for two reasons.
     verify_model loads the model from disk, so by the time it ran the bad
@@ -2034,12 +2202,16 @@ def _verify_created_exchanges(promises, checks: list[dict]) -> None:
             'target': getattr(getattr(obj, 'target', None), 'uuid', None),
             'owner': getattr(getattr(obj, 'parent', None), 'uuid', None),
         }
+        if actual_class == 'PhysicalLink':
+            observed['source'], observed['target'] = ([e.uuid for e in obj.ends] + [None, None])[:2]
         expected = {
-            'class': 'FunctionalExchange',
+            'class': check.get('class', 'FunctionalExchange'),
             'source': check['source'],
             'target': check['target'],
             'owner': check['owner'],
         }
+        if check.get('kind'):
+            observed['kind'], expected['kind'] = obj.kind.name, check['kind']
         wrong = [k for k in expected if observed[k] != expected[k]]
         if wrong:
             detail = '; '.join(
@@ -2233,32 +2405,48 @@ def _save_model(model) -> None:
     model.save(i_have_a_recent_backup=True)
 
 
-def _preprocess_patch(model, patch_yaml: str) -> tuple[str, list[str], list[dict], list[dict]]:
+def _author_promises(node) -> list[str]:
+    """Every promise_id the author wrote, in order."""
+    if isinstance(node, list):
+        return [p for value in node for p in _author_promises(value)]
+    if isinstance(node, dict):
+        own = [str(node['promise_id'])] if node.get('promise_id') else []
+        return own + _author_promises(list(node.values()))
+    return []
+
+
+def _preprocess_patch(model, patch_yaml: str) -> tuple[
+        str, list[str], list[dict], list[dict], list[tuple], list[str]]:
     """Parse patch YAML, enforce ARCADIA type conventions, re-serialize.
 
     Returns the processed YAML, any promise_ids needing a default
     min_card/max_card stamped after decl.apply() runs (note-0044), a
-    descriptor per OA interaction created via the exchange: shorthand for
-    apply_patch to read back afterwards (OBS-0002), and the validated
-    management: entries for apply_patch to set.
+    descriptor per connection created via the exchange: shorthand for
+    apply_patch to read back afterwards (OBS-0002), the validated management:
+    and deploy: entries for apply_patch to carry out, and the author's own
+    promise_ids.
     """
     try:
         patch_data = yaml.load(patch_yaml, Loader=_PatchLoader)
     except yaml.YAMLError:
-        return patch_yaml, [], [], []  # pass through; decl.apply() will surface the error
+        return patch_yaml, [], [], [], [], []  # pass through; decl.apply() will surface the error
     if not isinstance(patch_data, list):
-        return patch_yaml, [], [], []
+        return patch_yaml, [], [], [], [], []
     management = _take_management_entries(model, patch_data)
+    deployments = _take_deploy_entries(model, patch_data)
+    author_promises = _author_promises(patch_data)
     # Expansion first, so the guard below inspects what it produced.
-    exchange_checks = _expand_oa_exchanges(model, patch_data)
+    exchange_checks = _expand_exchanges(model, patch_data)
     _reject_unsupported_exchange_creation(model, patch_data)
+    _check_new_ports(model, patch_data)
     _normalize_pa_component_key(model, patch_data)
     _enforce_function_types(model, patch_data)
     _enforce_component_types(model, patch_data)
     _enforce_pv_types(patch_data)
     cardinality_promise_ids = _default_cardinality_promises(patch_data)
     processed = yaml.dump(patch_data, Dumper=_PatchDumper, default_flow_style=False, allow_unicode=True)
-    return processed, cardinality_promise_ids, exchange_checks, management
+    return (processed, cardinality_promise_ids, exchange_checks, management,
+            deployments, author_promises)
 
 
 def apply_patch(session: dict, patch_yaml: str) -> dict:
@@ -2267,9 +2455,16 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
     model = open_model(aird_path, resources=session.get('resources') or None)
     try:
         (processed_yaml, cardinality_promise_ids, exchange_checks,
-         management) = _preprocess_patch(model, patch_yaml)
+         management, deployments, author_promises) = _preprocess_patch(model, patch_yaml)
+        misplaced = _components_in_functions(model)
         promises = decl.apply(model, io.StringIO(processed_yaml))
         _verify_created_exchanges(promises, exchange_checks)
+        if _components_in_functions(model) > misplaced:
+            raise ValueError(
+                "Not saved: this patch would put a component inside a function. For child "
+                "functions at PA, name the parent function with !uuid.")
+        for behavior_part, node_part in deployments:
+            connections.deploy(behavior_part, node_part)
         for pid in cardinality_promise_ids:
             obj = promises.get(decl.Promise(pid))
             if obj is None:
@@ -2279,10 +2474,18 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
             if getattr(obj, 'max_card', 'n/a') is None:
                 obj.max_card = capellambse_model.NewObject('LiteralNumericValue', value='1')
         managed = _apply_management(management)
+        # The next patch connects what this one made, and needs the uuids.
+        created = [{'promise_id': pid, 'uuid': str(obj.uuid), 'type': type(obj).__name__,
+                    'name': getattr(obj, 'name', '') or ''}
+                   for pid in author_promises
+                   if (obj := promises.get(decl.Promise(pid))) is not None]
         _save_model(model)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
-    return {"status": "ok", **({"management": managed} if managed else {})}
+    return {"status": "ok",
+            **({"created": created} if created else {}),
+            **({"deployed": len(deployments)} if deployments else {}),
+            **({"management": managed} if managed else {})}
 
 
 # ---------------------------------------------------------------------------

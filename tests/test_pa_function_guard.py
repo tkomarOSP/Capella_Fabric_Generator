@@ -1,10 +1,12 @@
-"""OBS-0001: creating child PhysicalFunctions under a PhysicalFunction is
-impossible in capellambse 0.8.1. The server must say why, in terms the caller
-can act on, instead of passing through 'Invalid type hint: PhysicalFunction'.
+"""OBS-0001: capellambse 0.8.1 binds PhysicalFunction.functions to
+PhysicalComponent, so child functions could not be created at PA. The server
+adds a correct attribute beside the broken one and sends patches there.
 
-Part 1 re-confirms the upstream facts against the installed metamodel, so this
-test starts failing if a future capellambse fixes the binding -- at which point
-the guard should be removed rather than kept.
+Part 1 fails if a future capellambse fixes the binding. The server then uses
+whatever attribute it finds, so only this test needs updating.
+
+The broken `functions` must stay as it is: fabrics read it, and replacing it
+would change every PA fabric. The real writes are in test_obs0002_ports.py.
 """
 import os
 import subprocess
@@ -37,19 +39,14 @@ def binding(cls, attr):
 
 assert binding(la.LogicalFunction, "functions") == ("ownedFunctions", "LogicalFunction")
 assert binding(pa.PhysicalFunction, "functions") == ("ownedPhysicalComponents", "PhysicalComponent"), (
-    "capellambse may have FIXED PhysicalFunction.functions -- if so, remove the guard "
-    "in capella_service._reject_pa_child_functions rather than updating this assertion"
+    "PhysicalFunction.functions changed: either capellambse fixed it, or this server now "
+    "replaces it, which changes existing fabrics"
 )
-assert not any(
-    isinstance(getattr(pa.PhysicalFunction, n, None), Containment)
-    and getattr(pa.PhysicalFunction, n).role_tag == "ownedFunctions"
-    for n in dir(pa.PhysicalFunction)
-), "PhysicalFunction gained an ownedFunctions attribute -- the guard is now wrong"
-print("upstream: PhysicalFunction.functions -> PhysicalComponent/ownedPhysicalComponents (still broken)")
-print("upstream: LogicalFunction.functions  -> LogicalFunction/ownedFunctions (correct)")
+assert binding(pa.PhysicalFunction, svc._PA_CHILD_FUNCTIONS) == ("ownedFunctions", "PhysicalFunction")
+print("PhysicalFunction.functions is untouched, and a correct attribute sits beside it")
 
 
-# --- 2. the guard itself -------------------------------------------------
+# --- 2. where a patch is sent --------------------------------------------
 class _Stub:
     """Stands in for a model object; _layer_from_type reads the class name."""
     def __init__(self, name):
@@ -76,18 +73,27 @@ def patch_for(parent_uuid):
     }]
 
 
-# PA, parent is a Function -> refused with a real explanation
-model = _Model(_typed("PhysicalFunction", "Root Physical Function"))
+# PA, parent is a Function -> sent to the working attribute, typed at every depth
+patch = patch_for("pf-uuid")
+patch[0]["extend"]["functions"][0]["functions"] = [{"name": "Open valve"}]
+svc._enforce_function_types(_Model(_typed("PhysicalFunction", "Root Physical Function")), patch)
+extend = patch[0]["extend"]
+assert "functions" not in extend, extend
+child = extend["owned_functions"][0]
+assert child["_type"] == "PhysicalFunction" and "functions" not in child, child
+assert child["owned_functions"][0]["_type"] == "PhysicalFunction", child
+print("guard: PA function parent uses the working attribute, nested functions too")
+
+# ...and refused when capellambse is too old to have one
+svc._PA_CHILD_FUNCTIONS, kept = None, svc._PA_CHILD_FUNCTIONS
 try:
-    svc._enforce_function_types(model, patch_for("pf-uuid"))
-    raise AssertionError("expected a refusal for PA child functions")
+    svc._enforce_function_types(_Model(_typed("PhysicalFunction", "Root")), patch_for("pf-uuid"))
+    raise AssertionError("expected a refusal")
 except ValueError as exc:
-    msg = str(exc)
-    for required in ("upstream limitation", "Root Logical Function",
-                     "Capella desktop", "SIBLINGS", "Root Physical Function"):
-        assert required in msg, f"missing {required!r} in: {msg}"
-    assert "Invalid type hint" not in msg
-print("guard: PA function parent refused, message names the cause and both options")
+    assert "cannot create child functions" in str(exc), exc
+finally:
+    svc._PA_CHILD_FUNCTIONS = kept
+print("guard: an old capellambse still refuses")
 
 # LA, parent is a Function -> unaffected, and still injects the right _type
 patch = patch_for("lf-uuid")
@@ -101,7 +107,7 @@ svc._enforce_function_types(_Model(_typed("PhysicalComponent", "Engine")), patch
 assert patch[0]["extend"]["functions"][0]["_type"] == "PhysicalFunction"
 print("guard: PA component parent untouched (allocation case, not the bug)")
 
-# PA, parent is a Function but no function children -> nothing to refuse
+# PA, parent is a Function but no function children -> nothing to move
 svc._enforce_function_types(
     _Model(_typed("PhysicalFunction", "Root Physical Function")),
     [{"parent": svc._UUIDRef("pf-uuid"), "set": {"name": "renamed"}}],

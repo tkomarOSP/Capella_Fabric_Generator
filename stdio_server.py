@@ -904,8 +904,36 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
             source: !uuid <source-activity-uuid>
             target: !uuid <target-activity-uuid>
 
-    Endpoints must be `!uuid`; an activity created in the same patch is not
-    supported, so create activities in one patch and wire them in the next.
+    Ends must be `!uuid`. One created in the same patch is not supported, so
+    create first and connect in the next patch, using the uuids returned under
+    `created` for every `promise_id` you give.
+
+    **At SA, LA and PA a connection joins two ports.** Work in three patches:
+    the functions or components, then their ports, then `exchange:` entries
+    between the ports. The ports decide what is created: a functional
+    exchange, a component exchange or a physical link.
+
+        - parent: !uuid <function-uuid>
+          extend:
+            outputs: [{name: Exhaust Temperature, promise_id: t_out}]
+        - parent: !uuid <component-uuid>
+          extend:
+            ports: [{name: CAN, orientation: INOUT, promise_id: can}]
+        - parent: !uuid <node-uuid>
+          extend:
+            physical_ports: [{name: Harness J1, promise_id: j1}]
+
+    Functions take `outputs:` and `inputs:`. A component port needs
+    `orientation:` IN, OUT or INOUT. Physical ports go on nodes. Between a
+    component and one inside it the result is a delegation, and both ports
+    face the same way. Tell the engineer which ports you plan before creating
+    them, because replicas reuse them, and reuse an existing port where the
+    source shows one interface. browse_model lists "Function Port",
+    "Component Port" and "Physical Port".
+
+    Put a PA behavior on a node with:
+
+        - deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
 
     Progress Status and Review can be set on many elements in one entry:
 
@@ -924,15 +952,9 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
     requirements have neither property. **Set only what the engineer asked
     for:** REVIEWED_OK records a person's judgement, never yours.
 
-    **Refused rather than silently written as invalid XML:**
-    `extend: component_exchanges:` and `extend: physical_links:` always, and
-    `extend: exchanges:` whose parent is not an OperationalActivity — those
-    connect ports this tool does not create or validate. Draw them in the
-    Capella desktop editor. Renaming or retagging an existing exchange or link
-    via `set: name:` works fine throughout. Child PhysicalFunctions under a
-    PhysicalFunction cannot be created at all: capellambse 0.8.1 defines no
-    owned-child-function attribute on PhysicalFunction, which is an upstream
-    metamodel defect and reported as one.
+    Any refusal leaves the model unchanged. OA entity communication means and
+    diagrams are drawn in Capella. Renaming an existing exchange or link via
+    `set: name:` works throughout.
 
     Args:
         session_id: From open_model.

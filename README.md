@@ -200,7 +200,7 @@ An interaction between two operational activities can be created declaratively. 
     target: !uuid <target-activity-uuid>
 ```
 
-There is no `parent:`, and that is the point. Capella files a `FunctionalExchange` under the **lowest common ancestor** of its endpoints, not under either endpoint, so writing the canonical `parent:`/`extend: exchanges:` form means knowing the activity tree — exactly what a declarative format should spare the author. One patch can now propose activities *and* the interactions between them.
+There is no `parent:`, and that is the point. Capella files a `FunctionalExchange` under the **lowest common ancestor** of its endpoints, not under either endpoint, so writing the canonical `parent:`/`extend: exchanges:` form means knowing the activity tree — exactly what a declarative format should spare the author.
 
 Optional keys: `owner: !uuid <activity>` files it higher than the computed ancestor (it must still contain both endpoints), `promise_id:` lets a later entry in the same patch reference it, and `summary:` passes through.
 
@@ -214,11 +214,54 @@ After creating, the exchange's source, target and owner are read back and compar
 
 `description` is an HTML field (`HTMLStringPOD`). Plain text is escaped for you — without that, a word in angle brackets is parsed as a tag and silently dropped.
 
-### Other exchanges and physical links are still not supported via `extend:`
+### Ports, exchanges and physical links at SA, LA and PA
 
-`apply_model_patch` rejects `extend: component_exchanges:` and `extend: physical_links:` in every phase, and `extend: exchanges:` whose parent is **not** an `OperationalActivity`. That covers SA/LA/PA function-to-function exchanges and OA *entity* `CommunicationMean`s — all of which connect ports (`InputPin`/`OutputPin`, `FunctionInputPort`/`FunctionOutputPort` on older capellambse, `PhysicalPort`) that this tool doesn't create or validate, and a malformed one is more work to find and remove than to draw correctly in the Capella desktop editor in the first place.
+Three patches, each using the uuids the one before it returned under `created`:
 
-Note the carve-out above is keyed on the parent's **class**, not on the OA phase: OA is not uniformly port-free. An `OperationalActivity` has no pin or port containment at all, but an `oa.Entity` does, and its exchanges are a `ComponentExchange` role — so a phase check would let entity-level exchanges through. Renaming/retagging *existing* exchanges or links via `set: name:` is unaffected throughout and remains reliable.
+| Level | 1. Elements | 2. Ports | 3. Connections |
+|---|---|---|---|
+| Functions | `functions:` | `outputs:`, `inputs:` | functional exchange |
+| Components | `components:` | `ports:` with `orientation:` | component exchange |
+| Nodes | components, at PA with `nature: NODE` | `physical_ports:` | physical link |
+
+```yaml
+# Patch 2: ports. A promise_id makes the response return the uuid.
+- parent: !uuid <function-uuid>
+  extend:
+    outputs: [{name: Exhaust Temperature, promise_id: t_out}]
+- parent: !uuid <component-uuid>
+  extend:
+    ports: [{name: CAN, orientation: INOUT, promise_id: can}]
+- parent: !uuid <node-uuid>
+  extend:
+    physical_ports: [{name: Harness J1, promise_id: j1}]
+```
+
+```yaml
+# Patch 3: connections. The ports decide which kind is created.
+- exchange:
+    name: Exhaust Temperature
+    source: !uuid <port-uuid>
+    target: !uuid <port-uuid>
+```
+
+- Ports are never created for you. They are the interface that replicas (REC/RPL) reuse, so propose them to the engineer first. One port can carry several connections. Existing ones are listed by `browse_model` as "Function Port", "Component Port" and "Physical Port", and a name search also matches the owner.
+- Both ends must be the same kind of port, in the same layer, on two different elements.
+- A functional exchange runs from an output port to an input port, never between a function and one that contains it.
+- A component exchange must not start at an IN port or end at an OUT port. Between a component and one inside it, the server creates a **delegation**, and both ports must face the same way.
+- A physical link at PA joins nodes.
+- The owner is the lowest common ancestor. `owner: !uuid <uuid>` files it higher.
+- A component used in several places (more than one Part) is refused: draw that one in Capella.
+
+Every connection is read back before saving, and any refusal leaves the model unchanged. OA entity communication means are still drawn in Capella.
+
+### Deploying a PA behavior onto a node
+
+```yaml
+- deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
+```
+
+Both must already exist. A behavior that is already deployed is moved in Capella, not here.
 
 ### Exchange Items, Exchange Item Elements, Classes, and Associations
 

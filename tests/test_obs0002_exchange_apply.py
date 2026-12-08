@@ -140,7 +140,7 @@ try:
     # so they agree on the lie and the check passes. Instead let expansion run
     # normally and then tamper with the recorded expectation, so the model gets
     # the real owner while the descriptor expects a different one.
-    real_expand = svc._expand_oa_exchanges
+    real_expand = svc._expand_exchanges
 
     def _tampered_expand(model_, patch_data):
         checks = real_expand(model_, patch_data)
@@ -148,11 +148,11 @@ try:
             c["owner"] = other_owner
         return checks
 
-    svc._expand_oa_exchanges = _tampered_expand
+    svc._expand_exchanges = _tampered_expand
     try:
         result = svc.apply_patch(session, patch.replace("Test Interaction", "Mismatched"))
     finally:
-        svc._expand_oa_exchanges = real_expand
+        svc._expand_exchanges = real_expand
     assert result["status"] == "error", result
     assert "did not verify" in result["message"], result["message"]
     assert "owner is" in result["message"], result["message"]
@@ -173,7 +173,7 @@ try:
     assert result["status"] == "error", result
     assert "component_exchanges" in result["message"], result["message"]
     assert aird_fingerprint() == after_write
-    print("sabotage 3: component_exchanges is still refused outright")
+    print("sabotage 3: component_exchanges with no ends is refused")
 
     sa_patch = f"""
 - parent: !uuid {sysfn_uuid}
@@ -185,9 +185,9 @@ try:
 """
     result = svc.apply_patch(session, sa_patch)
     assert result["status"] == "error", result
-    assert "SystemFunction" in result["message"], result["message"]
+    assert "not a port" in result["message"], result["message"]
     assert aird_fingerprint() == after_write
-    print("sabotage 4: exchanges under a SA function is still refused")
+    print("sabotage 4: activities cannot be wired under a SA function")
 
 finally:
     shutil.rmtree(tmp_root, ignore_errors=True)
