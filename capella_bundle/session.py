@@ -287,12 +287,87 @@ def refresh_credential(cfg: ModelConfig) -> None:
     the org PAT, where an expiry reads like a revoked grant. Re-setting it on
     every open means rotating it on the setup page is all the engineer does.
 
-    The mechanism used is the one a probe *proved* against this remote, with
-    the hostname's guess only as a fallback for a model cloned before probing
-    existed.
+    The mechanism used is the one a probe *proved* against this remote. When
+    none is recorded -- a model cloned before probing worked, which is every
+    GitLab model set up before 2026-12-11 -- it is probed here, never guessed.
+    Writing the hostname's guess is what put a PRIVATE-TOKEN header beside an
+    old token still baked into the URL; git sent the old one and the host
+    answered "HTTP Basic: Access denied" to a token that had been replaced.
+    If nothing authenticates, origin is left exactly as it is.
+
+    Returns the mechanism used, or "" when none was applied, so ``open_model``
+    can hand a newly proven one to the setup page to record.
     """
-    gitwork.point_origin_at(cfg.clone_dir, _remote_for(cfg),
+    remote = _remote_for(cfg)
+    if remote.has_credential and not remote.auth:
+        mechanism, _failures = gitwork.probe_auth(remote)
+        if not mechanism:
+            return ""
+        remote = remote.with_auth(mechanism)
+    gitwork.point_origin_at(cfg.clone_dir, remote,
                             user_name=COMMIT_NAME, user_email=COMMIT_EMAIL)
+    return remote.auth if remote.has_credential else ""
+
+
+def _current_branch(repo_dir: Path) -> str:
+    result = gitwork.run_local_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD")
+    if result is None or result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def follow_branch(cfg: ModelConfig) -> str:
+    """Put the clone on the branch the profile names, when that loses nothing.
+
+    A clone stays on the branch it was made from. Changing the branch on the
+    setup page used to change only the profile, so a model cloned from the
+    wrong branch went on being opened from it and Verify reported "no .aird"
+    with the right branch already configured.
+
+    Switches only a clone with no uncommitted changes and no commits that are
+    missing from the remote, because a switch moves the working tree and the
+    clone is where an agent's unpushed patches live. Otherwise it refuses and
+    says how to get the work out first.
+
+    Returns a sentence saying what was switched, or "" when nothing was needed.
+    """
+    have = _current_branch(cfg.clone_dir)
+    want = cfg.branch
+    if not have or have == want:
+        return ""
+    dirty = gitwork.run_local_git(cfg.clone_dir, "status", "--porcelain")
+    unpushed = gitwork.run_local_git(cfg.clone_dir, "rev-list", "--count",
+                                     "HEAD", "--not", "--remotes=origin")
+    if (dirty is None or unpushed is None or dirty.returncode != 0
+            or unpushed.returncode != 0 or dirty.stdout.strip()
+            or unpushed.stdout.strip() != "0"):
+        raise ModelError(
+            f"The clone of {cfg.name!r} is on branch {have!r}, but the profile "
+            f"says {want!r}. It was not switched, because it holds work that "
+            f"is not on the remote and switching could lose it. To keep that "
+            f"work: set the branch back to {have!r} on the setup page, open "
+            f"the model and push it, then change the branch again."
+        )
+    fetched = gitwork.run_git(
+        "-C", str(cfg.clone_dir), "fetch", "origin",
+        f"+refs/heads/{want}:refs/remotes/origin/{want}",
+        timeout=GIT_NETWORK_TIMEOUT)
+    if fetched.returncode != 0:
+        reason = _remote_for(cfg).scrub((fetched.stderr or "").strip())
+        raise ModelError(
+            f"The profile says {cfg.name!r} is on branch {want!r} and the "
+            f"clone is on {have!r}, but fetching {want!r} failed: "
+            f"{reason or 'git gave no reason'}"
+        )
+    switched = gitwork.run_local_git(cfg.clone_dir, "checkout", "-B", want,
+                                     f"origin/{want}")
+    if switched is None or switched.returncode != 0:
+        reason = "" if switched is None else (switched.stderr or "").strip()
+        raise ModelError(
+            f"Could not switch the clone of {cfg.name!r} from {have!r} to "
+            f"{want!r}: {reason or 'git did not answer in time'}"
+        )
+    return f"switched the clone from branch {have!r} to {want!r}"
 
 
 def fast_forward(cfg: ModelConfig) -> dict[str, Any]:
@@ -391,10 +466,18 @@ def _remote_heads(remote: Remote) -> tuple[set[str], str]:
     """
     args = []
     url = remote.url
+    if remote.has_credential and not remote.auth:
+        # Nothing proven yet, which is the normal case before a first clone:
+        # ask the host rather than trust the hostname's guess. Sending only
+        # the guess is how a code.siemens.com basic-auth token was reported
+        # here as "unable to get password from user".
+        mechanism, failures = gitwork.probe_auth(remote)
+        if not mechanism:
+            return set(), gitwork.auth_refused_message(remote, failures)
+        remote = remote.with_auth(mechanism)
     if remote.has_credential:
-        mechanism = remote.mechanism or gitwork.auth_candidates(remote.url)[0]
-        args = gitwork.auth_config_args(remote.pat, mechanism)
-        url = gitwork.auth_url(remote.url, remote.pat, mechanism)
+        args = gitwork.auth_config_args(remote.pat, remote.auth)
+        url = gitwork.auth_url(remote.url, remote.pat, remote.auth)
     result = gitwork.run_git(*args, "ls-remote", "--heads", url,
                              timeout=GIT_NETWORK_TIMEOUT)
     if result.returncode != 0:
@@ -533,14 +616,21 @@ def verify(cfg: ModelConfig, dependency_pats: Optional[dict[str, str]] = None
                "been made yet. Save the model to clone it.")
     else:
         aird = find_aird(cfg.clone_dir)
+        on = _current_branch(cfg.clone_dir)
+        # Verify only reads, so it reports a branch mismatch rather than
+        # switching; opening the model, or Save and build, switches it.
+        stale = (f" The clone is on branch {on!r}, not {cfg.branch!r} as the "
+                 f"profile says. Save and build switches it, if it holds no "
+                 f"unpushed work." if on and on != cfg.branch else "")
         if aird is None:
             record("Capella model present", False,
                    f"The clone at {cfg.clone_dir} contains no .aird file, so "
-                   f"it is not a Capella model. The likeliest cause is the "
-                   f"branch rather than the repository.")
+                   f"it is not a Capella model." + (stale or
+                   " The likeliest cause is the branch rather than the "
+                   "repository."))
         else:
-            record("Capella model present", True,
-                   f"{aird.name} in {aird.parent}")
+            record("Capella model present", True if not stale else None,
+                   f"{aird.name} in {aird.parent}.{stale}")
 
     # The libraries, each asked the same first two questions. A missing
     # library is reported here rather than discovered when capellambse fails
@@ -583,7 +673,12 @@ def _probe(remote: Remote, label: str) -> Remote:
     a failed clone deletes its own destination, leaving a page that could only
     say "not built".
     """
-    if not remote.has_credential or remote.mechanism:
+    # remote.auth, not remote.mechanism. Since mcp_desktop's Remote gained a
+    # ``mechanism`` that falls back to the hostname's guess, that property is
+    # never empty, and testing it here skipped the probe for every remote: a
+    # code.siemens.com token that only works as basic auth was always sent as
+    # a PRIVATE-TOKEN header and refused.
+    if not remote.has_credential or remote.auth:
         return remote
     mechanism, failures = gitwork.probe_auth(remote)
     if not mechanism:
@@ -640,7 +735,7 @@ def prepare_dependency(cfg: ModelConfig, dep: Dependency,
             f"repository URL and the branch ({dep.branch!r})."
         )
     return {"resource_name": dep.resource_name, "first_use": True,
-            "auth": remote.mechanism, "clone_dir": str(target),
+            "auth": remote.auth, "clone_dir": str(target),
             "model_folder": str(aird.parent), "aird_file": aird.name}
 
 
@@ -735,7 +830,9 @@ def prepare(cfg: ModelConfig, dependency_pats: Optional[dict[str, str]] = None
         "first_use": True,
         # So the setup page can record it on the model and every later fetch
         # uses the mechanism that was proven rather than probing again.
-        "auth": remote.mechanism,
+        # remote.auth, never remote.mechanism: that one falls back to the
+        # hostname's guess, which would be saved as though it were proven.
+        "auth": remote.auth,
         "aird_file": aird_path.name,
         **cfg.describe(),
         **gitwork.head_summary(cfg.clone_dir),
@@ -796,7 +893,8 @@ def open_model(cfg: ModelConfig) -> dict[str, Any]:
             f"this model its own directory on the setup page."
         )
 
-    refresh_credential(cfg)
+    learned = refresh_credential(cfg)
+    switched = follow_branch(cfg)
     sync = fast_forward(cfg)
 
     aird_path = find_aird(cfg.clone_dir)
@@ -820,6 +918,10 @@ def open_model(cfg: ModelConfig) -> dict[str, Any]:
         **cfg.describe(),
         **gitwork.head_summary(cfg.clone_dir),
         **sync,
+        # A mechanism proved during this open, for the setup page to record so
+        # later opens do not probe again. Absent when one was already recorded.
+        **({"auth": learned} if learned and not cfg.auth else {}),
+        **({"branch_switched": switched} if switched else {}),
         # Said at open, with the action, rather than discovered when
         # capellambse fails to resolve a cross-reference and reports it as a
         # problem with the main model.
