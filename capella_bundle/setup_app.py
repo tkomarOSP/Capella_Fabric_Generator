@@ -579,7 +579,7 @@ def _render_open_profile(profile: Profile, store, chooser: str, edit: str,
         <label for="agent_name">Full name</label>
         <input type="text" id="agent_name" name="agent_name"
                value="{_esc(ident.agent_name)}"
-               placeholder="Thermal Architecture Agent (Simcenter AI Agents)">
+               placeholder="Thermal Architecture Agent (Simcenter Agent Workspace)">
       </div>
       <div>
         <label for="display_name">Name commits are signed with</label>
@@ -737,7 +737,7 @@ def _render_open_profile(profile: Profile, store, chooser: str, edit: str,
   <details>
     <summary class="note">Running the server outside an agent that offers setup</summary>
     <p class="note">A harness that cannot start this page for you needs the MCP
-    server's command line directly. In Simcenter AI Agents it goes in the
+    server's command line directly. In Simcenter Agent Workspace it goes in the
     agent's own copy of the server configuration, not only the global one
     &mdash; an agent created earlier keeps the copy it was made with.</p>
     <pre>{_esc(launch_command())}</pre>

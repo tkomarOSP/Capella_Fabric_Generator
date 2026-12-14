@@ -1,4 +1,4 @@
-# Capella Fabric, local — setting it up in Simcenter AI Agents
+# Capella Fabric, local — setting it up in Simcenter Agent Workspace (formerly Simcenter AI Agents)
 
 A local, single-user MCP server that gives an agent read and write access to
 the Capella models in your own git repositories. No account, no hosted server,
@@ -23,7 +23,7 @@ directory, separate keychain entries, separate everything.
 
 ## 1. The MCP server
 
-Transport is **stdio**, which is what Simcenter AI Agents runs locally.
+Transport is **stdio**, which is what Simcenter Agent Workspace runs locally.
 
 | | |
 |---|---|
@@ -296,7 +296,7 @@ needs nothing — the command line is identical for every agent, and a brand-new
 one can reach any profile on the machine from its first message.
 
 A harness recipe configures an *agent definition*; which model you are working
-on belongs to an *agent session*. Simcenter AI Agents does not separate the
+on belongs to an *agent session*. Simcenter Agent Workspace does not separate the
 two, so choosing in-session is what keeps a newly created agent from arriving
 with nothing bound and no way to fix it from inside the conversation. Under
 stdio the harness starts one server process per session, so two sessions of one
@@ -361,7 +361,7 @@ there.
 | Verify says *branch present: no* and you are sure it exists | Read the branches it lists. `master` and `main` are both common in Capella repositories. |
 | `synced: false` | The fetch failed. The model still opens and reads correctly; you may be looking at content behind the remote. Working offline is expected and is not an error. |
 | A write refused as behind or diverged | Section 4. |
-| Edits to the MCP server configuration never take effect | **An agent keeps its own copy.** In Simcenter AI Agents it is `%LOCALAPPDATA%\Siemens\sc-agents\config\recipes\<agent>.yaml`, in its `extensions:` block. Read it to see what is actually being run; create the agent again, or correct the recipe. |
+| Edits to the MCP server configuration never take effect | **An agent keeps its own copy.** In Simcenter Agent Workspace it is `%LOCALAPPDATA%\Siemens\sc-agents\config\recipes\<agent>.yaml`, in its `extensions:` block. Read it to see what is actually being run; create the agent again, or correct the recipe. |
 | A long call appears to hang and the agent blames the server | Check the harness's own log before believing it. An agent cannot see the connection carrying its own thoughts, so a failure there reaches you as a confident story about the tool. |
 
 ---
@@ -402,7 +402,7 @@ files. It is your model, not a cache.
 
 ## On packaging this as a bundle
 
-These parts are what a Simcenter AI Agents bundle would carry, and the
+These parts are what a Simcenter Agent Workspace bundle would carry, and the
 `sysml-v1-to-v2-translator` is the precedent at 66 MB: a trimmed runtime, the
 server, an agent recipe, a skill and a README. The equivalent here is larger,
 because capellambse and lxml are not small, and because of two external
