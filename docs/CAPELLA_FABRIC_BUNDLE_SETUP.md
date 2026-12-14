@@ -81,6 +81,13 @@ first generated view downloads a layout engine.
   `<parent>\capella_fabric_desktop\mcp_desktop\` sits next to
   `<parent>\Capella_Fabric_Generator\`. Nothing to configure if it is there.
 
+  ```
+  cd <parent>
+  git clone https://github.com/tkomarOSP/capella_fabric_desktop
+  ```
+
+  It is public, so no token is needed. The pilot kit zip already contains it.
+
   It holds the state root, the profile and credential stores, the git layer,
   the loopback setup page shell and the page server — shared with the Cartenza
   Engineering Notebook so that there is one implementation of each rather than
