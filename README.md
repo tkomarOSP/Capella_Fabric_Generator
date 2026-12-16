@@ -263,6 +263,44 @@ Every connection is read back before saving, and any refusal leaves the model un
 
 Both must already exist. A behavior that is already deployed is moved in Capella, not here.
 
+### State machines
+
+Built on a component (an entity at OA), with trigger events under the layer's data package. Ends are `!promise` within the patch or `!uuid`:
+
+```yaml
+- parent: !uuid <data-package-uuid>
+  extend:
+    state_events:
+      - {_type: TimeEvent, name: Brew Timeout, kind: AFTER, promise_id: te}
+      - {_type: ChangeEvent, name: Water at Temp, promise_id: ce}
+- parent: !uuid <component-uuid>
+  extend:
+    state_machines:
+      - name: Brew Controller states
+        regions:
+          - name: Default Region
+            states:
+              - {_type: InitialPseudoState, name: Start, promise_id: s0}
+              - {name: Idle, promise_id: idle}
+              - {name: Heating, promise_id: heat}
+            transitions:
+              - {name: Power on, source: !promise s0, destination: !promise idle}
+              - {name: Heat, source: !promise idle, destination: !promise heat,
+                 triggers: [!promise ce], effects: [!uuid <function-uuid>], promise_id: t1}
+              - {name: Timed out, source: !promise heat, destination: !promise idle,
+                 triggers: [!promise te]}
+- guard: {transition: !promise t1, text: "WaterTemp < 92 C"}
+- expression: {event: !promise te, text: "240 s"}
+```
+
+- A state is a State unless `_type:` says Mode, InitialPseudoState, FinalState and so on. A machine holds States or Modes, not both.
+- Triggers are time or change events, exchange items or exchanges. Effects are functions, exchanges or exchange items.
+- `guard:` and `expression:` write the text Capella shows in brackets on the transition. A second one replaces the text, which also fills an empty guard the engineer created in Capella. capellambse cannot write this text itself, so the server stores it the way Capella does.
+- The server adds what Capella adds on creation: each region's list of its states, and an empty sub-region in each State and Mode.
+- Refused, leaving the model unchanged: a transition into an initial state, a second one out of it, ends in another state machine, and a trigger or effect of the wrong kind.
+- Propose the states and transitions to the engineer before writing them. The MSM diagram is laid out in Capella.
+- `browse_model` lists "State Machine", "State", "Transition" (with `from` and `to`) and "State Event". The fabric of a machine has one row per transition: source, destination, triggers, guard text and effects. `null` means no guard and `[]` means no trigger.
+
 ### Exchange Items, Exchange Item Elements, Classes, and Associations
 
 Browsable via `browse_model`/`search_model_objects` as object types `"Data Package"`, `"Class"`, `"Association"`, `"Exchange Item"`, `"Exchange Item Element"`, and `"Data Type"` in any phase (searched model-wide regardless of which phase you pass — these data-modeling elements live under a `DataPkg`, not scoped to one architecture layer). `"Property"` (a Class member / Association end) is deliberately not independently browsable — discover it via its owning Class or Association, the same way ports aren't independently browsable either.

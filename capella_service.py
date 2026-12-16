@@ -38,6 +38,7 @@ from capellambse.loader.core import VALID_EXTS, CorruptModelError
 from capella_tools.capellambse_yaml_manager import CapellaYAMLHandler
 
 import connections
+import state_machines
 import element_extras as extras
 
 # ---------------------------------------------------------------------------
@@ -409,6 +410,19 @@ def _ports(phase: str) -> dict:
     }
 
 
+def _state_machine_types(phase: str) -> dict:
+    """The state machine browse types of one layer (K-Cup OBS-0039). There were
+    none, so a machine could be reached only through its component's fabric."""
+    def of(*classes):
+        return lambda m: [o for c in classes for o in m.search(c) if package_phase(o) == phase]
+    return {
+        "State Machine": of("StateMachine"),
+        "State":         of(*sorted(state_machines.STATES)),
+        "Transition":    of("StateTransition"),
+        "State Event":   of(*sorted(state_machines.EVENTS)),
+    }
+
+
 PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
     "OA": {
         "Requirement":      _all_requirements,
@@ -419,6 +433,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Entity Exchange":  lambda m: m.oa.all_entity_exchanges,
         "Activity Exchange": _in_phase("OA", "FunctionalExchange"),
         "Process":          lambda m: m.oa.all_processes,
+        **_state_machine_types("OA"),
         "Diagram":          _diagrams_for("OA"),
         "Data Package":               _packages_for("OA", "DataPkg"),
         "Entity Package":             _packages_for("OA", "EntityPkg"),
@@ -445,6 +460,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Component Exchange": _in_phase("SA", "ComponentExchange"),
         "Physical Link":     _in_phase("SA", "PhysicalLink"),
         **_ports("SA"),
+        **_state_machine_types("SA"),
         "Diagram":           _diagrams_for("SA"),
         "Data Package":               _packages_for("SA", "DataPkg"),
         "Component Package":          _packages_for("SA", "SystemComponentPkg", "ConfigurationItemPkg"),
@@ -471,6 +487,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Component Exchange": _in_phase("LA", "ComponentExchange"),
         "Physical Link":      _in_phase("LA", "PhysicalLink"),
         **_ports("LA"),
+        **_state_machine_types("LA"),
         "Diagram":            _diagrams_for("LA"),
         "Data Package":               _packages_for("LA", "DataPkg"),
         "Component Package":          _packages_for("LA", "LogicalComponentPkg", "ConfigurationItemPkg"),
@@ -497,6 +514,7 @@ PHASE_COLLECTIONS: dict[str, dict[str, object]] = {
         "Physical Link":      lambda m: m.pa.all_physical_links,
         "Physical Path":      lambda m: m.pa.all_physical_paths,
         **_ports("PA"),
+        **_state_machine_types("PA"),
         "Diagram":            _diagrams_for("PA"),
         "Data Package":               _packages_for("PA", "DataPkg"),
         "Component Package":          _packages_for("PA", "PhysicalComponentPkg", "ConfigurationItemPkg"),
@@ -724,6 +742,19 @@ def _object_info(obj, include_teamcenter: bool = False, tc_base: str = '') -> di
         info['layer'] = package_phase(obj) or info['layer']
     if type_name in connections.CONNECTS and connections.direction(obj):
         info['direction'] = connections.direction(obj)
+    if type_name in state_machines.CLASSES:
+        info['layer'] = package_phase(obj) or info['layer']
+        machine = state_machines.machine_of(obj)
+        if machine is not None and machine is not obj:
+            info['state_machine'] = machine.name
+        if type_name == 'StateTransition':
+            src, dst = obj.source, state_machines.target_of(obj)
+            info['from'] = getattr(src, 'name', None)
+            info['to'] = getattr(dst, 'name', None)
+            if info['name'] in ('—', ''):
+                info['name'] = f"{info['from']} -> {info['to']}"
+        if type_name == 'TimeEvent':
+            info['kind'] = getattr(getattr(obj, 'kind', None), 'name', None)
     managed = extras.management(obj)
     if managed:
         info['management'] = managed
@@ -2418,25 +2449,55 @@ def _author_promises(node) -> list[str]:
     return []
 
 
+_TEXT_KEYS = ('name', 'long_name', 'summary', 'description', 'prefix', 'promise_id')
+
+
+def _refuse_coerced_text(node, path: str = 'patch') -> None:
+    """Refuse a name that YAML read as a boolean or number.
+
+    An unquoted Off, On, Yes or No is a boolean to YAML 1.1, so a state named
+    Off reached capellambse as False and failed with "Argument must be bytes
+    or unicode, got 'bool'" -- found building a state machine (OBS-0039).
+    The original spelling is gone by then, so the patch is refused with the fix.
+    """
+    if isinstance(node, list):
+        for i, item in enumerate(node):
+            _refuse_coerced_text(item, f'{path}[{i}]')
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key in _TEXT_KEYS and isinstance(value, (bool, int, float)):
+                if isinstance(value, bool):
+                    shown = 'true, yes or on' if value else 'false, no or off'
+                    kind = 'a boolean'
+                else:
+                    shown, kind = value, 'a number'
+                raise ValueError(
+                    f"{path}: {key}: was read as {kind} ({shown}), not text. "
+                    f"Quote it, for example {key}: \"Off\".")
+            _refuse_coerced_text(value, f'{path}.{key}')
+
+
 def _preprocess_patch(model, patch_yaml: str) -> tuple[
-        str, list[str], list[dict], list[dict], list[tuple], list[str]]:
+        str, list[str], list[dict], list[dict], list[tuple], list[str], list[dict]]:
     """Parse patch YAML, enforce ARCADIA type conventions, re-serialize.
 
     Returns the processed YAML, any promise_ids needing a default
     min_card/max_card stamped after decl.apply() runs (note-0044), a
     descriptor per connection created via the exchange: shorthand for
     apply_patch to read back afterwards (OBS-0002), the validated management:
-    and deploy: entries for apply_patch to carry out, and the author's own
-    promise_ids.
+    and deploy: entries for apply_patch to carry out, the author's own
+    promise_ids, and the guard: and expression: entries (OBS-0039).
     """
     try:
         patch_data = yaml.load(patch_yaml, Loader=_PatchLoader)
     except yaml.YAMLError:
-        return patch_yaml, [], [], [], [], []  # pass through; decl.apply() will surface the error
+        return patch_yaml, [], [], [], [], [], []  # pass through; decl.apply() will surface the error
     if not isinstance(patch_data, list):
-        return patch_yaml, [], [], [], [], []
+        return patch_yaml, [], [], [], [], [], []
+    _refuse_coerced_text(patch_data)
     management = _take_management_entries(model, patch_data)
     deployments = _take_deploy_entries(model, patch_data)
+    texts = state_machines.take_text_entries(patch_data, _UUIDRef, _PromiseRef)
     author_promises = _author_promises(patch_data)
     # Expansion first, so the guard below inspects what it produced.
     exchange_checks = _expand_exchanges(model, patch_data)
@@ -2449,7 +2510,7 @@ def _preprocess_patch(model, patch_yaml: str) -> tuple[
     cardinality_promise_ids = _default_cardinality_promises(patch_data)
     processed = yaml.dump(patch_data, Dumper=_PatchDumper, default_flow_style=False, allow_unicode=True)
     return (processed, cardinality_promise_ids, exchange_checks, management,
-            deployments, author_promises)
+            deployments, author_promises, texts)
 
 
 def apply_patch(session: dict, patch_yaml: str) -> dict:
@@ -2458,10 +2519,19 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
     model = open_model(aird_path, resources=session.get('resources') or None)
     try:
         (processed_yaml, cardinality_promise_ids, exchange_checks,
-         management, deployments, author_promises) = _preprocess_patch(model, patch_yaml)
+         management, deployments, author_promises, texts) = _preprocess_patch(model, patch_yaml)
         misplaced = _components_in_functions(model)
-        promises = decl.apply(model, io.StringIO(processed_yaml))
+        before = state_machines.snapshot(model)
+        # A patch holding only guard:/expression: entries leaves nothing for decl.
+        promises = (decl.apply(model, io.StringIO(processed_yaml))
+                    if processed_yaml.strip() not in ('', '[]') else {})
         _verify_created_exchanges(promises, exchange_checks)
+        # States: what Capella adds on creation, then what it would refuse to draw.
+        new_states = state_machines.complete(model, before)
+        state_machines.check(model, before, new_states)
+        state_machines.resolve_text_targets(model, texts, promises, decl.Promise)
+        written = state_machines.apply_text(model, texts)
+        state_machines.verify_text(model, written)
         if _components_in_functions(model) > misplaced:
             raise ValueError(
                 "Not saved: this patch would put a component inside a function. For child "
@@ -2487,6 +2557,7 @@ def apply_patch(session: dict, patch_yaml: str) -> dict:
         return {"status": "error", "message": str(exc)}
     return {"status": "ok",
             **({"created": created} if created else {}),
+            **({"texts": written} if written else {}),
             **({"deployed": len(deployments)} if deployments else {}),
             **({"management": managed} if managed else {})}
 

@@ -952,6 +952,45 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
 
         - deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
 
+    State machines are built on a component (an entity at OA), with their
+    trigger events under the layer's data package:
+
+        - parent: !uuid <data-package-uuid>
+          extend:
+            state_events:
+              - {_type: TimeEvent, name: Brew Timeout, kind: AFTER, promise_id: te}
+              - {_type: ChangeEvent, name: Water at Temp, promise_id: ce}
+        - parent: !uuid <component-uuid>
+          extend:
+            state_machines:
+              - name: Brew Controller states
+                regions:
+                  - name: Default Region
+                    states:
+                      - {_type: InitialPseudoState, name: Start, promise_id: s0}
+                      - {name: Idle, promise_id: idle}
+                      - {name: Heating, promise_id: heat}
+                    transitions:
+                      - {name: Power on, source: !promise s0, destination: !promise idle}
+                      - {name: Heat, source: !promise idle, destination: !promise heat,
+                         triggers: [!promise ce], effects: [!uuid <function-uuid>], promise_id: t1}
+                      - {name: Timed out, source: !promise heat, destination: !promise idle,
+                         triggers: [!promise te]}
+        - guard: {transition: !promise t1, text: "WaterTemp < 92 C"}
+        - expression: {event: !promise te, text: "240 s"}
+
+    A state is a State by default; give `_type:` for a Mode, an
+    InitialPseudoState, a FinalState and so on. Triggers are time or change
+    events, exchange items or exchanges; effects are functions, exchanges or
+    exchange items. The server adds each region's state list and each state's
+    empty sub-region, as Capella does, and refuses a transition into an initial
+    state, a second one out of it, ends in another machine, and States mixed
+    with Modes. Propose the states and transitions to the engineer before
+    writing them. browse_model lists "State Machine", "State", "Transition"
+    and "State Event", and the machine's fabric lists every transition with
+    its source, destination, triggers, guard text and effects. The MSM diagram
+    is laid out in Capella.
+
     Progress Status and Review can be set on many elements in one entry:
 
         - management:

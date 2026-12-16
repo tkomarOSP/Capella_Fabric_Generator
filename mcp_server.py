@@ -454,6 +454,22 @@ mcp = FastMCP(
         "Port', 'Component Port' and 'Physical Port', and a name search also matches the port's "
         "owner. To put a PA behavior on a node, add "
         "- deploy: {behavior: !uuid <uuid>, node: !uuid <uuid>}. "
+        "STATE MACHINES can be built by patch: on a component (an entity at OA), extend: "
+        "state_machines: [{name, regions: [{name, states: [...], transitions: [...]}]}]. A state is "
+        "{name} (a State), or {_type: Mode|InitialPseudoState|FinalState|..., name}; a transition is "
+        "{name, source, destination, triggers: [...], effects: [...]} with !promise or !uuid ends. "
+        "Triggers are time or change events (created under the layer's data package with extend: "
+        "state_events: [{_type: TimeEvent, kind: AT|AFTER, name}] or ChangeEvent), exchange items or "
+        "exchanges; effects are functions, exchanges or exchange items. Write a guard or an event's "
+        "expression with - guard: {transition: !promise|!uuid, text: ...} and - expression: {event: "
+        "..., text: ...}; a second guard: replaces the text, including on an empty guard the engineer "
+        "made in Capella. The server adds what Capella adds (each region's state list, each state's "
+        "empty sub-region) and refuses a transition into an initial state, a second one out of it, "
+        "ends in another machine, and States mixed with Modes. Propose the states and transitions "
+        "to the human before writing them. browse_model lists 'State Machine', 'State', "
+        "'Transition' (with from/to) and 'State Event'; the fabric of a machine lists every "
+        "transition with source, destination, triggers, guard text and effects. Lay out the MSM "
+        "diagram in Capella. "
         "OA entity CommunicationMeans are still drawn in Capella, and so are diagrams. Renaming "
         "existing exchanges and links via set: name: works throughout. "
         "Data-modeling elements -- Data Package, Class, Association, Exchange Item, Exchange "
@@ -1194,6 +1210,33 @@ def apply_model_patch(
 
         # Put a PA behavior on a node:
         - deploy: {behavior: !uuid <component-uuid>, node: !uuid <component-uuid>}
+
+        # A state machine on a component, with its trigger events. Ends are
+        # !promise within the patch or !uuid; guards and event expressions are
+        # written with guard:/expression: (a second one replaces the text):
+        - parent: !uuid <data-package-uuid>
+          extend:
+            state_events:
+              - {_type: TimeEvent, name: Brew Timeout, kind: AFTER, promise_id: te}
+              - {_type: ChangeEvent, name: Water at Temp, promise_id: ce}
+        - parent: !uuid <component-uuid>
+          extend:
+            state_machines:
+              - name: Brew Controller states
+                regions:
+                  - name: Default Region
+                    states:
+                      - {_type: InitialPseudoState, name: Start, promise_id: s0}
+                      - {name: Idle, promise_id: idle}
+                      - {name: Heating, promise_id: heat}
+                    transitions:
+                      - {name: Power on, source: !promise s0, destination: !promise idle}
+                      - {name: Heat, source: !promise idle, destination: !promise heat,
+                         triggers: [!promise ce], effects: [!uuid <function-uuid>], promise_id: t1}
+                      - {name: Timed out, source: !promise heat, destination: !promise idle,
+                         triggers: [!promise te]}
+        - guard: {transition: !promise t1, text: "WaterTemp < 92 C"}
+        - expression: {event: !promise te, text: "240 s"}
 
         # Set Progress Status and/or Review on many elements at once. Choose
         # them with select:, elements: or both. A property left out is not
