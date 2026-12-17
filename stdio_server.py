@@ -988,8 +988,10 @@ def apply_model_patch(session_id: str, patch_yaml: str, commit_message: str,
     with Modes. Propose the states and transitions to the engineer before
     writing them. browse_model lists "State Machine", "State", "Transition"
     and "State Event", and the machine's fabric lists every transition with
-    its source, destination, triggers, guard text and effects. The MSM diagram
-    is laid out in Capella.
+    its source, destination, triggers, guard text and effects. Quote On, Off,
+    Yes and No wherever they appear as a name or promise_id (name: "Off"):
+    YAML reads them unquoted as booleans, and the patch is refused. The MSM
+    diagram is laid out in Capella.
 
     Progress Status and Review can be set on many elements in one entry:
 
