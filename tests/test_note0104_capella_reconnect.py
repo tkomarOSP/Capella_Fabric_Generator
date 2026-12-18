@@ -93,5 +93,48 @@ print("no credential:     error names all three ways in")
 assert db.query(ConnectCode).count() == 0, "a silent path must not touch connect codes"
 print("connect codes:     none minted, none consumed")
 
+# ===== 3. A read scope clones, but cannot push (cousin_back_log/note-0161) =====
+# The credential is the owner's GitHub token, which can always write, so the
+# scope's permission is the only thing that keeps a read scope read-only. It
+# was stored and shown, and enforced nowhere.
+READ_MODEL = "https://github.com/tkSDISW/read_only_model"
+db.add(UserRepo(id="r3", user_id="u1", repo_url=READ_MODEL, repo_name="read_only_model",
+                platform="github", variable_name="ro_model", branch="master",
+                auth_method="oauth", oauth_connection_id="oc1"))
+db.add(AgentScope(id="s3", agent_id="a1", remote_url=READ_MODEL, branch="master",
+                  permission="read"))
+db.commit()
+assert resolve_scoped_credential("a1", READ_MODEL, "master")["permission"] == "read"
+
+
+def fake_clone(repo_url, pat, session_id, branch=""):
+    # No GitHub here: a clone that leaves an .aird where the real one would.
+    unpacked = ms.svc._session_dir(session_id) / "unpacked"
+    unpacked.mkdir(parents=True, exist_ok=True)
+    (unpacked / "m.aird").write_text("<aird/>", encoding="utf-8")
+
+
+pushed = []
+real_clone, real_push = ms.git_svc.clone_repo, ms.git_svc.push_changes
+real_refresh = ms._refresh_origin_credential
+ms.git_svc.clone_repo = fake_clone
+ms.git_svc.push_changes = lambda sid: pushed.append(sid) or {"status": "pushed"}
+ms._refresh_origin_credential = lambda sid: ({}, None)
+push = getattr(ms.push_model_changes, "fn", ms.push_model_changes)
+try:
+    ro = clone(repo_url=READ_MODEL, agent_id="a1", branch="master")
+    assert "session_id" in ro, ro
+    out = push(ro["session_id"])
+    assert out.get("status") == "error" and "read-only" in out["message"], out
+    assert not pushed, "a read-scope session reached git push"
+
+    rw = clone(repo_url=MODEL, agent_id="a1", branch="master")
+    assert "session_id" in rw, rw
+    assert push(rw["session_id"]) == {"status": "pushed"} and pushed == [rw["session_id"]]
+finally:
+    ms.git_svc.clone_repo, ms.git_svc.push_changes = real_clone, real_push
+    ms._refresh_origin_credential = real_refresh
+print("read scope:        clones, but push_model_changes refuses; a write scope pushes")
+
 db.close()
 print("\nALL NOTE-0104 CAPELLA CHECKS PASSED")

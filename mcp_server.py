@@ -615,6 +615,11 @@ def clone_capella_repo(
                   reconnects using the authorization its owner already gave.
     """
     oauth_connection_id = None
+    # The agent scope's permission, on the two scoped paths. The credential
+    # they hand over is the owner's own GitHub token, which can always write,
+    # so this is the only thing that keeps a read scope read-only
+    # (cousin_back_log/note-0161). None on the direct-PAT path.
+    scope_permission = None
     if connect_code:
         if not _AUTH_AVAILABLE:
             return {"error": _no_auth_msg()}
@@ -628,6 +633,7 @@ def clone_capella_repo(
         # live GitHub authorization for library repos without a second human
         # round trip (note-0086). None on the PAT path, which is single-use.
         oauth_connection_id = resolved["oauth_connection_id"]
+        scope_permission = resolved.get("permission")
     elif repo_url and not github_pat and agent_id and _AUTH_AVAILABLE:
         # The standing authorization path. A lost session used to cost a fresh
         # browser trip even though the user's GitHub authorization was still
@@ -642,6 +648,7 @@ def clone_capella_repo(
         github_pat = scoped["pat"]
         branch = scoped["branch"] or ""
         oauth_connection_id = scoped["oauth_connection_id"]
+        scope_permission = scoped.get("permission")
     elif repo_url and agent_id and not github_pat and not _AUTH_AVAILABLE:
         # The agent did everything right -- repo_url plus its registered
         # agent_id, the documented credential-free reconnect -- and the branch
@@ -688,6 +695,7 @@ def clone_capella_repo(
         'yaml_path':         None,
         'resources':         {},
         'oauth_connection_id': oauth_connection_id,
+        'scope_permission':  scope_permission,
     })
 
     if connect_code:
@@ -1282,6 +1290,15 @@ def push_model_changes(session_id: str) -> dict:
     Args:
         session_id: Session ID from clone_capella_repo.
     """
+    try:
+        if svc.load_session(session_id).get('scope_permission') == 'read':
+            return {"status": "error",
+                    "message": "This agent's scope for this model is read-only, so nothing was "
+                               "pushed (your changes are committed in this session only). To write "
+                               "here, the owner changes the scope to write at /onboarding/repos; "
+                               "then start a new session with clone_capella_repo."}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
     session, problem = _refresh_origin_credential(session_id)
     if problem:
         return problem
